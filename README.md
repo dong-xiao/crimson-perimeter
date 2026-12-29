@@ -5,7 +5,7 @@
 **Play now:** https://dong-xiao.github.io/crimson-perimeter/  
 **The Arcade:** https://dong-xiao.github.io/
 
-![Mission select — five fronts](screenshots/missions.png)
+![Field Command — five fronts](screenshots/hero.png)
 
 ![Tinseltown combat on desktop](screenshots/gameplay.png)
 
@@ -162,7 +162,7 @@ js/audio.js     tiny synthesized WebAudio effects (no audio files)
 js/game.js      map generation, terrain & unit rendering, pathfinding, economy, AI, UI and controls
 favicon.svg     favicon
 apple-touch-icon.png
-screenshots/    missions.png, gameplay.png, ipad.png
+screenshots/    hero.png, missions.png, gameplay.png, ipad.png
 ```
 
 Serve the folder with any static server:
