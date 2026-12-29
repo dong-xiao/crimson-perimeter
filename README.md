@@ -65,7 +65,7 @@ Measured in verification: at 2×, 3.0 real seconds advanced 6.0 game seconds; at
 | Shortcuts | **Tab** cycles Structures → Infantry → Vehicles; **1–7** builds the numbered item |
 | Place/cancel structure | After choosing a structure, left-click a valid site; **Esc** or right-click cancels; click the item again to cancel |
 | Speed / pause / guide / mute | **−** / **=**, **P**, **H**, **M** |
-| Result screen | **Enter** = Next Front (or Best action); **R** = retry |
+| Result screen | **Enter** = highlighted result button (Next Front, Retry or Mission Select); **R** = retry |
 
 New units automatically walk to a **rally point at the front of your base**, so a freshly built army gathers before you press **F** and attack. Units fire at targets in range when idle and return fire on the move; attack-move makes them stop to engage.
 

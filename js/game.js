@@ -2690,8 +2690,11 @@
       return;
     }
     if (G.state === 'result') {
-      if (code === 'Enter') { e.preventDefault(); handleResultAction(G.result && G.result.kind === 'victory' && G.result.hasNext ? 'next' : G.result && G.result.kind === 'victory' ? 'missions' : 'retry'); }
-      else if (code === 'KeyR') { e.preventDefault(); retryMission(); }
+      if (code === 'Enter') {
+        e.preventDefault();
+        const first = document.querySelector('#resultActions [data-result-action]');
+        if (first) handleResultAction(first.dataset.resultAction);
+      } else if (code === 'KeyR') { e.preventDefault(); retryMission(); }
       return;
     }
     if (G.state !== 'playing') return;
