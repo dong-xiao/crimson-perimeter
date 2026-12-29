@@ -162,7 +162,7 @@ js/audio.js     tiny synthesized WebAudio effects (no audio files)
 js/game.js      map generation, terrain & unit rendering, pathfinding, economy, AI, UI and controls
 favicon.svg     favicon
 apple-touch-icon.png
-screenshots/    hero.png, missions.png, gameplay.png, ipad.png
+screenshots/    hub-hero.png, hero.png, missions.png, gameplay.png, ipad.png
 ```
 
 Serve the folder with any static server:
