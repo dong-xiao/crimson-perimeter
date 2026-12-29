@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0f12">
+  <title>Crimson Perimeter — Five Fronts · Real-Time Command</title>
+  <meta name="description" content="Crimson Perimeter is an original real-time strategy game: build a base, harvest ore, raise an army and fight five iconic fronts from San Francisco Bay to Red Square. Keyboard, mouse, touch and speed controls.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="Crimson Perimeter">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css?v=4">
+</head>
+<body>
+  <a class="skip-link" href="#game">Skip to the battlefield</a>
+  <div class="page">
+    <header class="masthead">
+      <div class="eyebrow"><span class="pip"></span> REAL-TIME COMMAND <span class="sep">·</span> FIVE FRONTS</div>
+      <h1>CRIMSON <span>PERIMETER</span></h1>
+      <p class="tagline">Build the base. Hold the line. Break the crimson ring.</p>
+    </header>
+
+    <main class="cabinet" id="cabinet">
+      <div class="game-shell">
+        <div class="screen-frame">
+          <div class="screen-inner">
+            <canvas id="game" width="1280" height="720" tabindex="0" aria-label="Crimson Perimeter battlefield. Select units, issue orders, build a base and destroy the Crimson Directorate."></canvas>
+            <div class="screen-glare" aria-hidden="true"></div>
+            <div class="screen-scanlines" aria-hidden="true"></div>
+
+            <div class="hud-top" id="hudTop" aria-label="Mission status">
+              <div class="hud-mission">
+                <span class="hud-kicker" id="hudScene">OP 01 · BAY DAWN</span>
+                <strong id="hudObjective">Destroy the Crimson forward HQ</strong>
+              </div>
+              <div class="hud-resources" aria-label="Resources">
+                <div class="res credits"><span class="res-sym">$</span><b id="hudCredits">4000</b><span class="res-label">CREDITS</span></div>
+                <div class="res power"><span class="res-sym">⚡</span><b id="hudPower">110/65</b><span class="res-label">POWER</span><span class="low-power" id="lowPower">LOW POWER</span></div>
+              </div>
+              <div class="hud-controls">
+                <div class="speed-box" role="group" aria-label="Game speed">
+                  <span class="speed-label">SPEED</span>
+                  <button type="button" class="speed-btn" data-speed="0.5" aria-pressed="false" title="Half speed">½×</button>
+                  <button type="button" class="speed-btn" data-speed="1" aria-pressed="true" title="Normal speed">1×</button>
+                  <button type="button" class="speed-btn" data-speed="1.5" aria-pressed="false" title="Fast">1.5×</button>
+                  <button type="button" class="speed-btn" data-speed="2" aria-pressed="false" title="Double speed">2×</button>
+                </div>
+                <button type="button" class="hud-btn" id="pauseBtn" data-action="pause" aria-pressed="false" title="Pause (P)">Pause</button>
+                <button type="button" class="hud-btn" id="guideBtn" data-action="guide" title="Field guide (H)">Guide</button>
+              </div>
+            </div>
+
+            <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+            <div class="title-prompt" id="titlePrompt" hidden>
+              <span class="tp-kicker">THE BATTLEFIELD AWAITS</span>
+              <strong>CLICK / TAP TO OPEN MISSION SELECT</strong>
+              <span class="tp-sub">Five fronts · keyboard, mouse or touch · speed controls in the top bar</span>
+            </div>
+
+            <div class="overlay pause-overlay" id="pauseOverlay" hidden>
+              <div class="overlay-card">
+                <span class="overlay-kicker">SIMULATION PAUSED</span>
+                <h2>PAUSED</h2>
+                <p class="overlay-sub">The battle waits. Adjust speed in the top bar, or get your bearings.</p>
+                <div class="overlay-actions">
+                  <button type="button" class="btn btn-gold" data-overlay-action="resume">Resume</button>
+                  <button type="button" class="btn" data-overlay-action="guide">Field Guide</button>
+                  <button type="button" class="btn" data-overlay-action="restart">Restart Mission</button>
+                  <button type="button" class="btn" data-overlay-action="missions">Mission Select</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="overlay result-overlay" id="resultOverlay" hidden>
+              <div class="overlay-card result-card">
+                <span class="overlay-kicker" id="resultKicker">OPERATION COMPLETE</span>
+                <h2 id="resultTitle">VICTORY</h2>
+                <p class="overlay-sub" id="resultSub"></p>
+                <div class="result-stats" id="resultStats"></div>
+                <div class="overlay-actions" id="resultActions"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="command-deck" id="commandDeck" aria-label="Command deck">
+          <div class="deck-left">
+            <div class="sel-line">
+              <span class="deck-kicker">SELECTION</span>
+              <b id="selTitle">No selection</b>
+              <span id="selDetail">Tap a unit or drag a box</span>
+            </div>
+            <div class="cmd-grid" role="group" aria-label="Unit commands">
+              <button type="button" class="cmd-btn" data-cmd="attackmove" aria-pressed="false" title="Attack-move (A)"><kbd>A</kbd><span>Attack Move</span></button>
+              <button type="button" class="cmd-btn" data-cmd="stop" title="Stop (S)"><kbd>S</kbd><span>Stop</span></button>
+              <button type="button" class="cmd-btn" data-cmd="all" title="Select all combat units (F)"><kbd>F</kbd><span>All Army</span></button>
+              <button type="button" class="cmd-btn" data-cmd="base" title="Centre on your base (C)"><kbd>C</kbd><span>Base View</span></button>
+            </div>
+          </div>
+
+          <div class="deck-mid">
+            <div class="tab-row" role="tablist" aria-label="Production">
+              <button type="button" class="tab-btn" data-tab="structures" role="tab" aria-selected="true">Structures</button>
+              <button type="button" class="tab-btn" data-tab="infantry" role="tab" aria-selected="false">Infantry</button>
+              <button type="button" class="tab-btn" data-tab="vehicles" role="tab" aria-selected="false">Vehicles</button>
+              <span class="prod-status" id="prodStatus"></span>
+            </div>
+            <div class="item-grid" id="itemGrid" role="group" aria-label="Build options"></div>
+          </div>
+
+          <div class="deck-right">
+            <div class="minimap-wrap">
+              <canvas id="minimap" width="176" height="126" aria-label="Tactical map — tap to move the camera"></canvas>
+              <span class="minimap-label">TACTICAL MAP</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <section class="field-manual" aria-label="Field manual">
+      <article class="manual-card">
+        <h2><span class="card-mark"></span>Controls</h2>
+        <div class="key-row"><span class="who">CAMERA</span><span>Arrow keys pan · mouse to screen edge · middle-drag · minimap</span></div>
+        <div class="key-row"><span class="who">SELECT</span><span>Left-click a unit · drag a box around units · <kbd>F</kbd> selects every combat unit · click your buildings for details</span></div>
+        <div class="key-row"><span class="who">ORDERS</span><span>Right-click ground to move · right-click enemy to attack · <kbd>A</kbd> attack-move · <kbd>S</kbd> stop · <kbd>C</kbd> centre base</span></div>
+        <div class="key-row"><span class="who">BUILD</span><span><kbd>Tab</kbd> switches production tab · <kbd>1</kbd>–<kbd>7</kbd> builds the numbered item · <kbd>Esc</kbd> cancels placement</span></div>
+        <div class="key-row"><span class="who">SPEED</span><span><kbd>−</kbd> slower · <kbd>=</kbd> faster · top-bar speed buttons (½×, 1×, 1.5×, 2×) · <kbd>P</kbd> pause · <kbd>H</kbd> guide</span></div>
+        <div class="key-row"><span class="who">TOUCH</span><span>Tap a unit, then tap ground to move or an enemy to attack · drag the map to pan · <b>All Army</b>, <b>Attack Move</b>, <b>Stop</b> and <b>Base View</b> are in the deck</span></div>
+      </article>
+      <article class="manual-card">
+        <h2><span class="card-mark"></span>Build, harvest, power</h2>
+        <ul class="tips">
+          <li><b>Credits buy everything.</b> Your Refinery comes with an automated Harvester. Each new Refinery adds another.</li>
+          <li><b>Power matters.</b> If demand exceeds supply, production slows to 55% and your defences fire at half speed. Build Power Plants before they are needed.</li>
+          <li><b>Place structures on open ground</b> within 14 tiles of your base. Structures under construction are vulnerable; finished buildings block movement.</li>
+          <li><b>Production shortcuts:</b> Barracks for infantry; War Factory (needs Refinery + Barracks) for vehicles; Tech Lab (needs War Factory) unlocks Siege Mortars. New units rally at the front of your base.</li>
+          <li><b>Harvesters are automatic</b> and do not fight. Losses slow your income — build another Refinery when the front moves.</li>
+        </ul>
+      </article>
+      <article class="manual-card">
+        <h2><span class="card-mark"></span>Army &amp; counters</h2>
+        <ul class="tips">
+          <li><b>Rifleman</b> — 100 cr. Cheap line infantry, strong against infantry, weak to vehicles.</li>
+          <li><b>Rocket Trooper</b> — 180 cr. Anti-armour infantry: shreds tanks, siege and buildings.</li>
+          <li><b>Scout Buggy</b> — 250 cr. Fast raider; mows down infantry but dies quickly to tanks.</li>
+          <li><b>Battle Tank</b> — 400 cr. Balanced armour and firepower; the backbone of a push.</li>
+          <li><b>Siege Mortar</b> — 650 cr. Long-range splash artillery; outranges turrets and flattens structures. Slow and fragile if caught.</li>
+          <li><b>Autocannon</b> and <b>Rocket Battery</b> — static defences. Autocannon handles infantry and buggies; Rocket Batteries handle armour at long range.</li>
+        </ul>
+      </article>
+      <article class="manual-card">
+        <h2><span class="card-mark"></span>Speed &amp; field notes</h2>
+        <ul class="tips">
+          <li><b>Control the pace.</b> Use <b>½×</b> to learn the opening, <b>1×</b> for a standard battle, and <b>1.5× / 2×</b> to move an army across the map or run a production push. Speed affects units, harvesting, construction and enemy waves — not the interface.</li>
+          <li><b>Mission select:</b> five fronts. Clear a mission to unlock the next and set a best time.</li>
+          <li><b>Lose condition:</b> your Command Post falls. It is the building with the tall antenna — defend it.</li>
+          <li><b>Relay towers</b> in Tinseltown are military targets; destroy all three to win.</li>
+          <li><b>Attack-move</b> stops your units to engage enemies on the way. Normal move keeps them moving; they still fire at whatever is in range.</li>
+        </ul>
+      </article>
+    </section>
+
+    <footer class="footer">
+      <span><a href="https://dong-xiao.github.io/" style="color:inherit;text-decoration:underline dotted">← All games</a> · CRIMSON PERIMETER — AN ORIGINAL REAL-TIME COMMAND HOMAGE. NO THIRD-PARTY ASSETS, NAMES OR CODE ARE USED.</span>
+      <span class="footer-dim">Five fronts. One perimeter. Keep the Command Post standing.</span>
+    </footer>
+  </div>
+
+  <dialog id="missionDialog" class="mission-dialog" aria-labelledby="missionTitle">
+    <div class="mission-inner">
+      <header class="mission-head">
+        <div>
+          <div class="mission-kicker">FIELD COMMAND · FIVE FRONTS</div>
+          <h2 id="missionTitle">Choose a front</h2>
+          <p class="mission-sub">Five iconic theatres, reimagined as original real-time command operations. Clear a front to unlock the next. Use the speed controls to set your pace.</p>
+        </div>
+        <button type="button" class="dialog-close" data-close-missions aria-label="Close mission select">×</button>
+      </header>
+      <div class="mission-body">
+        <div class="mission-grid" id="missionGrid"></div>
+        <div class="mission-summary" id="missionSummary">
+          <div class="sum-kicker">SELECTED FRONT</div>
+          <div class="sum-head"><strong id="sumTitle">Bay Dawn</strong><span class="sum-stars" id="sumStars"></span></div>
+          <div class="sum-place" id="sumPlace">San Francisco Bay</div>
+          <p class="sum-desc" id="sumDesc"></p>
+          <div class="sum-objective"><span>OBJECTIVE</span><b id="sumObjective"></b></div>
+          <p class="sum-brief" id="sumBrief"></p>
+          <ul class="sum-hints" id="sumHints"></ul>
+          <div class="sum-meta"><span id="sumBest">No best time yet</span><span id="sumDifficulty">Opening</span></div>
+        </div>
+      </div>
+      <footer class="mission-foot">
+        <button type="button" class="btn" data-close-missions>Cancel</button>
+        <button type="button" class="btn" id="missionGuideBtn">Field Guide</button>
+        <button type="button" class="btn btn-gold" id="missionStart">Deploy</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <dialog id="guideDialog" class="guide-dialog" aria-labelledby="guideTitle">
+    <div class="guide-inner">
+      <header class="guide-head">
+        <div>
+          <div class="guide-kicker">FIELD GUIDE · COMMAND MANUAL</div>
+          <h2 id="guideTitle">How to hold the perimeter</h2>
+          <p class="guide-sub">Everything a field commander needs: controls, economy, army counters and how to control the battle speed.</p>
+        </div>
+        <button type="button" class="dialog-close" data-close-guide aria-label="Close field guide">×</button>
+      </header>
+      <div class="guide-body">
+        <div class="guide-grid">
+          <article class="guide-card"><span class="guide-num">01</span><h3>Mouse &amp; keyboard</h3>
+            <ul class="guide-list">
+              <li><b>Camera:</b> arrow keys; nudge the mouse to the edge; middle-drag; or click the tactical map.</li>
+              <li><b>Select:</b> left-click a unit; drag a box on open ground for multiple units; <b>F</b> selects all combat units; click a building for its details.</li>
+              <li><b>Orders:</b> right-click ground to move, right-click an enemy to attack; <b>A</b> + click is attack-move; <b>S</b> stops; <b>C</b> centres on your base.</li>
+              <li><b>Build:</b> click a production tab and item, then click a valid site for structures. <b>Tab</b> cycles tabs; <b>1–7</b> picks an item; <b>Esc</b> cancels. New units rally at the front of your base.</li>
+            </ul>
+          </article>
+          <article class="guide-card"><span class="guide-num">02</span><h3>Touch controls</h3>
+            <ul class="guide-list">
+              <li><b>Play entirely by finger:</b> tap a friendly unit to select it, then tap open ground to move or an enemy to attack.</li>
+              <li><b>All Army</b> selects every combat unit; <b>Attack Move</b> arms a tap-to-engage command; <b>Stop</b> halts; <b>Base View</b> recentres.</li>
+              <li><b>Pan:</b> drag the battlefield with one finger, or tap the tactical map. Pinch zoom is not used — the map is fixed-scale for clarity.</li>
+              <li><b>Build:</b> tap Structures / Infantry / Vehicles, tap an item, then tap open ground near your base to place it. Tap the active item again (or press Esc / right-click) to cancel placement.</li>
+              <li>All HUD, mission cards, guide and result buttons are touch-sized. Safe-area padding keeps controls clear of rounded edges and the home indicator.</li>
+            </ul>
+          </article>
+          <article class="guide-card"><span class="guide-num">03</span><h3>The war economy</h3>
+            <ul class="guide-list">
+              <li><b>Credits</b> pay for construction and units. Ore patches are marked by amber crystal fields.</li>
+              <li><b>Refineries</b> come with an automated Harvester. Harvesters mine 250 credits of ore, return to the nearest Refinery and repeat. They do not fight.</li>
+              <li>Build additional <b>Refineries</b> to add harvesters and shorten trips. Protect them and your harvesters from raids.</li>
+              <li><b>Power:</b> Power Plants supply +110; most buildings use some. If demand exceeds supply, production runs at 55% and your defences fire at reduced cadence.</li>
+              <li>Structures must be placed on open ground within 14 tiles of your base. Buildings under construction cannot work or be used as prerequisites until finished.</li>
+            </ul>
+          </article>
+          <article class="guide-card"><span class="guide-num">04</span><h3>Structures</h3>
+            <ul class="guide-list">
+              <li><b>Power Plant</b> — 350. +110 power. Build ahead of demand.</li>
+              <li><b>Ore Refinery</b> — 700. Processes ore, adds a Harvester, uses 30 power.</li>
+              <li><b>Barracks</b> — 400. Trains Riflemen and Rocket Troopers, uses 20 power. Needed for a War Factory.</li>
+              <li><b>War Factory</b> — 900. Builds vehicles, uses 40 power. Requires Refinery and Barracks.</li>
+              <li><b>Tech Lab</b> — 1000. Unlocks Siege Mortars, uses 50 power. Requires War Factory.</li>
+              <li><b>Autocannon</b> — 350. Rapid defence against infantry and light vehicles; requires Barracks.</li>
+              <li><b>Rocket Battery</b> — 600. Long-range anti-armour defence; requires War Factory.</li>
+            </ul>
+          </article>
+          <article class="guide-card"><span class="guide-num">05</span><h3>Army &amp; counters</h3>
+            <ul class="guide-list">
+              <li><b>Rifleman — 100:</b> cheap, good against infantry, poor against armour.</li>
+              <li><b>Rocket Trooper — 180:</b> anti-vehicle and anti-structure; fragile to infantry fire.</li>
+              <li><b>Scout Buggy — 250:</b> fast anti-infantry raider; keep it away from tanks.</li>
+              <li><b>Battle Tank — 400:</b> all-round armour. Mass them and attack-move.</li>
+              <li><b>Siege Mortar — 650:</b> outranges Rocket Batteries and flattens buildings; needs a Tech Lab. Slow and easily caught — screen it.</li>
+              <li>Units auto-fire at targets in range when idle and return fire on the move. Attack-move makes them stop and clear enemies along the route, then continue; fresh units gather at the base-front rally point.</li>
+              <li>Enemy turrets slow down if their power plants are destroyed. Hitting power is a valid tactic.</li>
+            </ul>
+          </article>
+          <article class="guide-card"><span class="guide-num">06</span><h3>Speed control &amp; tempo</h3>
+            <ul class="guide-list">
+              <li><b>Speed buttons (top bar):</b> ½×, 1×, 1.5×, 2×. Keyboard <b>−</b> and <b>=</b> step through the same speeds.</li>
+              <li>Speed scales the whole simulation — movement, combat, harvesting, construction, queues and enemy waves — but not interface response.</li>
+              <li><b>Pause</b> (P or top bar) freezes everything while you read the guide or re-plan. You can change speed while paused.</li>
+              <li>Use ½× to learn your opening build, 1× for normal command, and 2× between battles or while an attack is already rolling.</li>
+              <li>Speed is remembered for your next session.</li>
+            </ul>
+          </article>
+          <article class="guide-card"><span class="guide-num">07</span><h3>The five fronts</h3>
+            <ul class="guide-list">
+              <li><b>01 Bay Dawn — San Francisco Bay.</b> Opening. Destroy the Crimson forward HQ; your first base lacks a War Factory.</li>
+              <li><b>02 Liberty Mall — Washington, D.C.</b> Standard. Hold the mall against waves and break the staging HQ.</li>
+              <li><b>03 Tinseltown — Hollywood Hills.</b> Hard. Destroy the three Crimson Relay Towers jamming the coast.</li>
+              <li><b>04 City of Light — Paris, Seine.</b> Brutal. Crack a layered Rocket Battery ring and drop the citadel HQ.</li>
+              <li><b>05 Red Square — Moscow, Kremlin.</b> Legendary. Break the Crimson High Command in the snow.</li>
+              <li>Clearing a front unlocks the next and saves a best time. Losing your Command Post ends the operation.</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+      <footer class="guide-foot">
+        <span class="guide-keys"><kbd>H</kbd> or <kbd>Esc</kbd> close · game frozen while reading</span>
+        <button type="button" class="btn btn-gold" data-close-guide>Back to the front</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <script src="js/data.js?v=4"></script>
+  <script src="js/audio.js?v=1"></script>
+  <script src="js/game.js?v=9"></script>
+</body>
+</html>

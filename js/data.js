@@ -1,0 +1,338 @@
+/* Crimson Perimeter — original RTS data. No third-party assets, names or code. */
+(() => {
+  'use strict';
+
+  const TILE = 32;
+  const MAP_W = 56;
+  const MAP_H = 40;
+  const WORLD_W = MAP_W * TILE;
+  const WORLD_H = MAP_H * TILE;
+  const VIEW_W = 1280;
+  const VIEW_H = 720;
+  const SAVE_KEY = 'crimson-perimeter.save.v1';
+  const SPEEDS = [
+    { value: 0.5, label: '½×' },
+    { value: 1, label: '1×' },
+    { value: 1.5, label: '1.5×' },
+    { value: 2, label: '2×' },
+  ];
+
+  const PLAYER = 'player';
+  const ENEMY = 'enemy';
+  const TEAM = {
+    player: { main: '#4ea8ff', light: '#c7ebff', dark: '#173c5c', glow: 'rgba(78,168,255,0.55)', rub: 'rgba(78,168,255,' },
+    enemy: { main: '#ff5b4d', light: '#ffd0c8', dark: '#5a1714', glow: 'rgba(255,91,77,0.55)', rub: 'rgba(255,91,77,' },
+  };
+
+  // ---------------------------------------------------------------------------
+  // Base layout — anchors give the top-left tile of the HQ; offsets are in tiles.
+  // ---------------------------------------------------------------------------
+  const BASE_ANCHOR = {
+    player: { x: 10, y: 25 },
+    enemy: { x: 41, y: 7 },
+  };
+  const BASE_CLEAR = {
+    player: { x: 2, y: 18, w: 24, h: 21 }, // x 2..25, y 18..38
+    enemy: { x: 33, y: 0, w: 23, h: 19 },  // x 33..55, y 0..18
+  };
+  const CORRIDOR = { x: 24, y: 0, w: 11, h: 40 };
+  const BASE_LAYOUT = {
+    hq: [{ x: 0, y: 0, w: 4, h: 4 }],
+    power: [{ x: 5, y: 0, w: 2, h: 2 }, { x: 5, y: 3, w: 2, h: 2 }, { x: 8, y: 0, w: 2, h: 2 }],
+    refinery: [{ x: 0, y: 5, w: 3, h: 3 }],
+    barracks: [{ x: -4, y: 2, w: 2, h: 2 }],
+    factory: [{ x: 7, y: 6, w: 3, h: 3 }],
+    tech: [{ x: -4, y: 5, w: 2, h: 2 }],
+    turret: [{ x: 10, y: 2, w: 2, h: 2 }, { x: 10, y: 5, w: 2, h: 2 }, { x: -7, y: 2, w: 2, h: 2 }],
+    rocket_turret: [{ x: -7, y: 0, w: 2, h: 2 }, { x: -7, y: 4, w: 2, h: 2 }, { x: -7, y: 6, w: 2, h: 2 }],
+  };
+
+  // ---------------------------------------------------------------------------
+  // Units
+  // ---------------------------------------------------------------------------
+  const UNITS = {
+    rifle: {
+      id: 'rifle', name: 'Rifleman', role: 'Infantry', icon: 'RFL',
+      desc: 'Cheap line infantry. Strong against other infantry, weak against armour.',
+      cost: 100, time: 3.2, hp: 96, speed: 62, radius: 7, range: 116, damage: 9, cooldown: 0.55,
+      projSpeed: 760, aggro: 175, sx: 1.2, sy: 1.2, color: '#9fe3ff',
+      mult: { inf: 1.5, veh: 0.55, bld: 0.35 }, req: ['barracks'], hotkey: 1,
+    },
+    rocket: {
+      id: 'rocket', name: 'Rocket Trooper', role: 'Infantry', icon: 'RKT',
+      desc: 'Anti-vehicle infantry. Fragile, but deadly to armour and structures.',
+      cost: 180, time: 5.0, hp: 88, speed: 52, radius: 7, range: 170, damage: 27, cooldown: 1.45,
+      projSpeed: 520, aggro: 220, sx: 1.2, sy: 1.2, color: '#ffd58a',
+      mult: { inf: 0.5, veh: 1.45, bld: 1.2 }, req: ['barracks'], hotkey: 2,
+    },
+    buggy: {
+      id: 'buggy', name: 'Scout Buggy', role: 'Vehicle', icon: 'BUG',
+      desc: 'Fast raider. Shreds infantry; thin-skinned against tanks.',
+      cost: 250, time: 5.5, hp: 172, speed: 118, radius: 11, range: 146, damage: 12, cooldown: 0.4,
+      projSpeed: 720, aggro: 225, sx: 1.4, sy: 1.4, color: '#b7f0ff',
+      mult: { inf: 1.35, veh: 0.45, bld: 0.25 }, req: ['factory'], hotkey: 2,
+    },
+    tank: {
+      id: 'tank', name: 'Battle Tank', role: 'Vehicle', icon: 'TNK',
+      desc: 'Balanced main battle tank. The backbone of every push.',
+      cost: 400, time: 7.5, hp: 345, speed: 68, radius: 14, range: 176, damage: 34, cooldown: 1.2,
+      projSpeed: 580, aggro: 245, sx: 1.4, sy: 1.4, color: '#d3e7f5',
+      mult: { inf: 1.0, veh: 1.0, bld: 0.95 }, req: ['factory'], hotkey: 3,
+    },
+    siege: {
+      id: 'siege', name: 'Siege Mortar', role: 'Vehicle', icon: 'MTR',
+      desc: 'Long-range splash artillery. Crushes structures and clumps; protect it.',
+      cost: 650, time: 10, hp: 262, speed: 40, radius: 15, range: 322, minRange: 70, damage: 95, cooldown: 3.1,
+      projSpeed: 300, aggro: 320, splash: 40, sx: 1.6, sy: 1.6, color: '#ffc27d',
+      mult: { inf: 0.55, veh: 1.25, bld: 1.9 }, req: ['factory', 'tech'], hotkey: 4,
+    },
+    harvester: {
+      id: 'harvester', name: 'Ore Harvester', role: 'Support', icon: 'HRV',
+      desc: 'Automated. Mines ore and returns it to a Refinery; does not fight.',
+      cost: 0, time: 0, hp: 450, speed: 54, radius: 16, range: 0, damage: 0, cooldown: 0,
+      projSpeed: 0, aggro: 0, sx: 1.7, sy: 1.7, color: '#ffe6a8',
+      mult: { inf: 0, veh: 0, bld: 0 }, req: [], hotkey: 0, support: true,
+    },
+  };
+  const UNIT_ORDER = ['rifle', 'rocket', 'buggy', 'tank', 'siege'];
+  const UNIT_GROUPS = [
+    { id: 'infantry', label: 'Infantry', items: ['rifle', 'rocket'] },
+    { id: 'vehicles', label: 'Vehicles', items: ['buggy', 'tank', 'siege'] },
+  ];
+
+  // ---------------------------------------------------------------------------
+  // Buildings
+  // ---------------------------------------------------------------------------
+  const BUILDINGS = {
+    hq: {
+      id: 'hq', name: 'Command Post', icon: 'HQ', desc: 'Your seat of command. If it is destroyed, the battle is lost.',
+      cost: 0, time: 0, hp: 1600, power: 0, size: 4, req: [], buildable: false,
+    },
+    power: {
+      id: 'power', name: 'Power Plant', icon: 'PWR', desc: 'Supplies +110 power. Keep output ahead of demand.',
+      cost: 350, time: 5.5, hp: 550, power: 110, size: 2, req: [], buildable: true,
+    },
+    refinery: {
+      id: 'refinery', name: 'Ore Refinery', icon: 'REF', desc: 'Processes ore into credits and comes with an automated Harvester. Uses 30 power.',
+      cost: 700, time: 9, hp: 900, power: -30, size: 3, req: [], buildable: true, spawns: ['harvester'],
+    },
+    barracks: {
+      id: 'barracks', name: 'Barracks', icon: 'BRK', desc: 'Trains Riflemen and Rocket Troopers. Uses 20 power.',
+      cost: 400, time: 6, hp: 700, power: -20, size: 2, req: [], buildable: true,
+    },
+    factory: {
+      id: 'factory', name: 'War Factory', icon: 'FAC', desc: 'Builds vehicles. Requires a Refinery and Barracks. Uses 40 power.',
+      cost: 900, time: 10, hp: 900, power: -40, size: 3, req: ['refinery', 'barracks'], buildable: true,
+    },
+    tech: {
+      id: 'tech', name: 'Tech Lab', icon: 'LAB', desc: 'Unlocks Siege Mortars. Requires a War Factory. Uses 50 power.',
+      cost: 1000, time: 12, hp: 700, power: -50, size: 2, req: ['factory'], buildable: true,
+    },
+    turret: {
+      id: 'turret', name: 'Autocannon', icon: 'GUN', desc: 'Rapid anti-infantry / light-vehicle defence. Requires Barracks. Uses 15 power.',
+      cost: 350, time: 5, hp: 520, power: -15, size: 2, req: ['barracks'], buildable: true, defense: true,
+      weapon: { range: 195, damage: 20, cooldown: 0.55, projSpeed: 680, mult: { inf: 1.35, veh: 0.75, bld: 0.35 } },
+    },
+    rocket_turret: {
+      id: 'rocket_turret', name: 'Rocket Battery', icon: 'MSL', desc: 'Long-range anti-armour defence. Requires War Factory. Uses 25 power.',
+      cost: 600, time: 7, hp: 560, power: -25, size: 2, req: ['factory'], buildable: true, defense: true,
+      weapon: { range: 270, damage: 55, cooldown: 2.3, projSpeed: 420, mult: { inf: 0.35, veh: 1.55, bld: 1.05 } },
+    },
+    relay: {
+      id: 'relay', name: 'Crimson Relay', icon: 'RLY', desc: 'Broadcasts the Directorate command net. Destroy every relay to break their grip.',
+      cost: 0, time: 0, hp: 700, power: 0, size: 2, req: [], buildable: false, special: true,
+    },
+  };
+  const BUILD_ORDER = ['power', 'refinery', 'barracks', 'factory', 'tech', 'turret', 'rocket_turret'];
+
+  const POWER_RATE_LOW = 0.55;      // production speed multiplier when power is short
+  const LOW_POWER_TURRET_MUL = 1.8; // cooldown multiplier when power is short
+  const BUILD_RADIUS = 14;          // tiles from any owned building for placement
+  const HARVEST_RATE = 22;          // ore per second
+  const HARVEST_CARGO = 250;
+  const UNLOAD_RATE = 180;          // credits per second
+  const ORE_RADIUS = 2;             // tiles
+
+  // ---------------------------------------------------------------------------
+  // Five fronts — iconic theatre homages, original mission design.
+  // ---------------------------------------------------------------------------
+  const SCENES = [
+    {
+      id: 'bay', n: 1, name: 'Bay Dawn', place: 'San Francisco Bay', region: 'Pacific coast · Dawn',
+      stars: 1, difficulty: 'Opening', accent: '#ffb35c', emblem: 'bridge',
+      tagline: 'A foothold on the bay.',
+      desc: 'The Crimson Directorate has seized the docks across the bay. Establish a base, build a War Factory and dismantle their forward command post before reinforcements dig in.',
+      objectiveType: 'hq', objective: 'Destroy the Crimson forward HQ',
+      brief: 'Commander, the Crimson forward command post sits east of the bay. Build a War Factory, mass armour and level it. Keep your own Command Post standing.',
+      hints: ['Your first mission: turn credits into an army, then push east.', 'Build a War Factory (requires Refinery + Barracks) to unlock vehicles.', 'Rocket Troopers crack armour. Autocannons stop infantry probes.'],
+      startCredits: 4200, startTab: 'structures',
+      playerBuildings: ['hq', 'power', 'refinery', 'barracks', 'turret'],
+      playerUnits: ['rifle', 'rifle', 'rifle', 'rocket'],
+      enemyBuildings: ['hq', 'power', 'refinery', 'barracks', 'turret'],
+      enemyUnits: ['rifle', 'rifle', 'rocket', 'buggy'],
+      enemyHqScale: 0.9,
+      enemyWaves: [
+        { at: 55, units: { rifle: 2, buggy: 1 } },
+        { at: 105, units: { rifle: 1, rocket: 1, tank: 1 } },
+        { at: 160, units: { buggy: 1, tank: 1 } },
+      ],
+      relayPositions: [],
+      ore: [[16, 20, 2500], [6, 20, 2200], [29, 16, 3000], [27, 25, 2500], [48, 16, 2600]],
+      water: [[0, 0, 24, 5], [30, 30, 26, 10]],
+      landmark: { type: 'bridge', x: 31, y: 29, w: 9, h: 8 },
+      road: [[18, 20, 10, 2], [26, 12, 2, 10], [26, 12, 18, 2]],
+      theme: {
+        ground: '#5c6a52', groundAlt: '#4e5c47', groundDark: '#3f4c3b', road: '#56595c', roadLine: '#cfc18f',
+        plaza: '#777a76', water: '#2f6f8c', waterDeep: '#214f66', waterLight: '#62a7bc',
+        roof: ['#8b6f5a', '#b08a63', '#5f6b78', '#7c5c4a'], foliage: '#3e5d3d', foliage2: '#50724a',
+        accent: '#ffb35c', weather: 'none', light: 'dawn', haze: 'rgba(255,180,110,0.08)',
+      },
+    },
+    {
+      id: 'mall', n: 2, name: 'Liberty Mall', place: 'Washington, D.C.', region: 'Capital district · Overcast',
+      stars: 2, difficulty: 'Standard', accent: '#8fd0ff', emblem: 'obelisk',
+      tagline: 'Hold the capital line.',
+      desc: 'Crimson columns are pushing across the National Mall toward your Command Post. Hold the Reflecting Pool line while you build armour and take their staging base apart.',
+      objectiveType: 'hq', objective: 'Destroy the Crimson staging HQ',
+      brief: 'They want the capital and they are coming through you. Hold the line at the mall, keep your Command Post alive, then break their staging HQ to the east.',
+      hints: ['The central corridor is open ground — flank through it.', 'Your Refinery powers production; protect it from raiders.', 'Use A + click (or Attack Move on touch) so your tanks engage on the way.'],
+      startCredits: 4600, startTab: 'structures',
+      playerBuildings: ['hq', 'power', 'power', 'refinery', 'barracks', 'factory', 'turret'],
+      playerUnits: ['rifle', 'rifle', 'rifle', 'rocket', 'rocket', 'tank'],
+      enemyBuildings: ['hq', 'power', 'power', 'refinery', 'barracks', 'factory', 'turret', 'turret', 'rocket_turret'],
+      enemyUnits: ['rifle', 'rifle', 'rifle', 'rocket', 'rocket', 'buggy', 'buggy', 'tank', 'tank'],
+      enemyHqScale: 1.0,
+      enemyWaves: [
+        { at: 35, units: { rifle: 3, buggy: 2 } },
+        { at: 75, units: { rifle: 2, rocket: 2, tank: 1 } },
+        { at: 115, units: { buggy: 2, tank: 2 } },
+        { at: 160, units: { rifle: 3, rocket: 2, tank: 2 } },
+      ],
+      relayPositions: [],
+      ore: [[17, 20, 2500], [6, 20, 2200], [29, 16, 3000], [27, 25, 2500], [48, 16, 2800]],
+      water: [[38, 34, 16, 6]],
+      landmark: { type: 'mall', x: 29, y: 20, w: 11, h: 9 },
+      road: [[22, 26, 8, 2], [27, 14, 2, 12], [27, 14, 14, 2]],
+      theme: {
+        ground: '#6c7857', groundAlt: '#5f6d4e', groundDark: '#4c5a3f', road: '#5a5c5e', roadLine: '#d0c8ae',
+        plaza: '#c2bca8', water: '#3a7895', waterDeep: '#285870', waterLight: '#7fb4c7',
+        roof: ['#d8d2c1', '#bfc2b7', '#8e9a8c', '#a6a08f'], foliage: '#44653f', foliage2: '#587c4b',
+        accent: '#8fd0ff', weather: 'leaves', light: 'day', haze: 'rgba(160,200,220,0.04)',
+      },
+    },
+    {
+      id: 'tinsel', n: 3, name: 'Tinseltown', place: 'Hollywood Hills', region: 'Studio district · Sunset',
+      stars: 3, difficulty: 'Hard', accent: '#ffc56b', emblem: 'reel',
+      tagline: 'Cut the broadcast.',
+      desc: 'Three Crimson Relay Towers are jamming the free networks from the old studio lots. Their HQ is too dug in to storm directly — destroy all three relays to break the signal.',
+      objectiveType: 'relays', objective: 'Destroy all Crimson Relay Towers',
+      brief: 'Those relays are jamming every free channel on the coast. Smoke all three. Expect armour on the boulevard — get your own tanks and Rocket Troopers into the fight.',
+      hints: ['The objective is the three red relay towers, not the HQ.', 'Enemy power plants feed their turrets — hitting them can blunt the defence.', 'Siege Mortars outrange turrets if you can shield them.'],
+      startCredits: 5000, startTab: 'vehicles',
+      playerBuildings: ['hq', 'power', 'power', 'refinery', 'barracks', 'factory', 'turret', 'turret'],
+      playerUnits: ['rifle', 'rifle', 'rifle', 'rocket', 'rocket', 'buggy', 'buggy', 'tank', 'tank'],
+      enemyBuildings: ['hq', 'power', 'power', 'refinery', 'barracks', 'factory', 'tech', 'turret', 'turret', 'rocket_turret'],
+      enemyUnits: ['rifle', 'rifle', 'rifle', 'rocket', 'rocket', 'rocket', 'buggy', 'buggy', 'tank', 'tank'],
+      enemyHqScale: 1.0,
+      enemyWaves: [
+        { at: 35, units: { buggy: 2, rifle: 2 } },
+        { at: 75, units: { rocket: 2, tank: 1 } },
+        { at: 115, units: { buggy: 2, tank: 2 } },
+        { at: 160, units: { rifle: 3, rocket: 2, tank: 2 } },
+        { at: 205, units: { tank: 2, siege: 1 } },
+      ],
+      relayPositions: [[36, 16], [47, 16], [43, 2]],
+      ore: [[18, 20, 2500], [6, 20, 2200], [29, 16, 3000], [27, 25, 2500], [52, 16, 3000]],
+      water: [[44, 35, 8, 5]],
+      landmark: { type: 'studio', x: 28, y: 20, w: 12, h: 9 },
+      road: [[22, 27, 8, 2], [27, 13, 2, 14], [27, 13, 14, 2]],
+      theme: {
+        ground: '#b1976d', groundAlt: '#a1865c', groundDark: '#836c4b', road: '#6b635a', roadLine: '#e5c98f',
+        plaza: '#c8b08a', water: '#3f7e93', waterDeep: '#2d5d70', waterLight: '#8bc3cf',
+        roof: ['#c08f62', '#a97654', '#d9b382', '#8d6a52'], foliage: '#6b8040', foliage2: '#8a9c50',
+        accent: '#ffc56b', weather: 'leaves', light: 'sunset', haze: 'rgba(255,150,90,0.1)',
+      },
+    },
+    {
+      id: 'paris', n: 4, name: 'City of Light', place: 'Paris, Seine', region: 'Île-de-France · Dusk',
+      stars: 4, difficulty: 'Brutal', accent: '#ffd28a', emblem: 'tower',
+      tagline: 'Break the iron ring.',
+      desc: 'The Directorate has turned the Left Bank into a fortress. Their HQ is ringed by Rocket Batteries and armour. Crack the ring and drop their command post by the river.',
+      objectiveType: 'hq', objective: 'Destroy the Crimson citadel HQ',
+      brief: 'The Seine is their moat and the tower is their signal mast. Their HQ is behind layered Rocket Batteries — mass armour, bring mortar support and knock out the power grid first.',
+      hints: ['Rocket Batteries shred tanks — bait them with cheap units or outrange them with Siege Mortars.', 'Enemy turrets slow when their power is short.', 'Your Tech Lab is already built. Siege Mortars are available immediately.'],
+      startCredits: 5200, startTab: 'vehicles',
+      playerBuildings: ['hq', 'power', 'power', 'power', 'refinery', 'barracks', 'factory', 'tech', 'turret', 'turret'],
+      playerUnits: ['rifle', 'rifle', 'rifle', 'rocket', 'rocket', 'tank', 'tank', 'siege'],
+      enemyBuildings: ['hq', 'power', 'power', 'refinery', 'barracks', 'factory', 'tech', 'turret', 'turret', 'turret', 'rocket_turret', 'rocket_turret'],
+      enemyUnits: ['rifle', 'rifle', 'rifle', 'rocket', 'rocket', 'buggy', 'buggy', 'tank', 'tank', 'tank', 'siege'],
+      enemyHqScale: 1.15,
+      enemyWaves: [
+        { at: 40, units: { rifle: 2, buggy: 2, tank: 1 } },
+        { at: 85, units: { rocket: 2, tank: 2 } },
+        { at: 130, units: { buggy: 3, tank: 2 } },
+        { at: 175, units: { rifle: 3, rocket: 2, tank: 2 } },
+        { at: 225, units: { tank: 2, siege: 1 } },
+      ],
+      relayPositions: [],
+      ore: [[18, 20, 2500], [6, 20, 2200], [29, 16, 3000], [27, 25, 2500], [48, 16, 2800], [6, 13, 2000]],
+      water: [[0, 9, 24, 3], [38, 34, 18, 6]],
+      landmark: { type: 'tower', x: 30, y: 19, w: 7, h: 11 },
+      road: [[22, 26, 8, 2], [27, 13, 2, 13], [27, 13, 14, 2]],
+      theme: {
+        ground: '#7e8a6c', groundAlt: '#717d60', groundDark: '#5e6a50', road: '#636260', roadLine: '#d6c9ac',
+        plaza: '#c9bea9', water: '#3a6f88', waterDeep: '#28566e', waterLight: '#7eb1c4',
+        roof: ['#c8c1b2', '#aab0b4', '#9c8b7d', '#d8cfbc'], foliage: '#547043', foliage2: '#667f50',
+        accent: '#ffd28a', weather: 'leaves', light: 'dusk', haze: 'rgba(180,160,210,0.07)',
+      },
+    },
+    {
+      id: 'moscow', n: 5, name: 'Red Square', place: 'Moscow, Kremlin', region: 'Winter front · Snowfall',
+      stars: 5, difficulty: 'Legendary', accent: '#ff8f8f', emblem: 'dome',
+      tagline: 'End the Directorate.',
+      desc: 'The Crimson High Command is dug in behind the Kremlin wall. Every road is mined with firepower and the snow hides their columns. Bring everything you have and finish this.',
+      objectiveType: 'hq', objective: 'Destroy the Crimson High Command',
+      brief: 'This is the last door. Their High Command is reinforced and the perimeter bristles with Rocket Batteries. Build heavy, shield your Siege Mortars and break the wall before their armour rolls over you.',
+      hints: ['Build extra Power Plants early — a low-power base loses fights.', 'Keep a reserve of Rocket Troopers behind your tanks for the Russian armour.', 'The final HQ is tougher than normal. Bring Siege Mortars and a second wave.'],
+      startCredits: 4800, startTab: 'vehicles',
+      playerBuildings: ['hq', 'power', 'power', 'power', 'refinery', 'barracks', 'factory', 'tech', 'turret', 'turret', 'rocket_turret'],
+      playerUnits: ['rifle', 'rifle', 'rifle', 'rifle', 'rocket', 'rocket', 'rocket', 'tank', 'tank', 'tank', 'siege'],
+      enemyBuildings: ['hq', 'power', 'power', 'power', 'refinery', 'barracks', 'factory', 'tech', 'turret', 'turret', 'turret', 'rocket_turret', 'rocket_turret', 'rocket_turret'],
+      enemyUnits: ['rifle', 'rifle', 'rifle', 'rifle', 'rocket', 'rocket', 'rocket', 'buggy', 'buggy', 'tank', 'tank', 'tank', 'tank', 'siege', 'siege'],
+      enemyHqScale: 1.4,
+      enemyWaves: [
+        { at: 35, units: { rifle: 3, buggy: 2, tank: 1 } },
+        { at: 75, units: { rocket: 2, tank: 2 } },
+        { at: 115, units: { rifle: 3, rocket: 2, tank: 2 } },
+        { at: 160, units: { buggy: 2, tank: 3 } },
+        { at: 205, units: { rocket: 2, tank: 2, siege: 1 } },
+        { at: 255, units: { tank: 3, siege: 1 } },
+      ],
+      relayPositions: [],
+      ore: [[18, 20, 2500], [6, 20, 2200], [29, 16, 3000], [27, 25, 2500], [48, 17, 2800], [6, 13, 2000]],
+      water: [[43, 35, 9, 5]],
+      landmark: { type: 'kremlin', x: 29, y: 20, w: 11, h: 9 },
+      road: [[22, 26, 8, 2], [27, 12, 2, 14], [27, 12, 14, 2]],
+      theme: {
+        ground: '#d9dfe6', groundAlt: '#cbd4dd', groundDark: '#b6c2ce', road: '#6e757d', roadLine: '#e8eef2',
+        plaza: '#aeb6bf', water: '#7fa7ba', waterDeep: '#5f889c', waterLight: '#c9e2ea',
+        roof: ['#8d99a4', '#a5b0ba', '#7b8792', '#bcc5cc'], foliage: '#3f5a51', foliage2: '#547065',
+        accent: '#ff8f8f', weather: 'snow', light: 'night', haze: 'rgba(200,220,240,0.1)',
+      },
+    },
+  ];
+
+  const SAVE_DEFAULT = {
+    version: 1, missionsCleared: [false, false, false, false, false],
+    bestTimes: {}, muted: false, speed: 1, lastScene: 0,
+  };
+
+  window.CP = window.CP || {};
+  window.CP.data = {
+    TILE, MAP_W, MAP_H, WORLD_W, WORLD_H, VIEW_W, VIEW_H, SAVE_KEY, SPEEDS,
+    PLAYER, ENEMY, TEAM, BASE_ANCHOR, BASE_CLEAR, CORRIDOR, BASE_LAYOUT,
+    UNITS, UNIT_ORDER, UNIT_GROUPS, BUILDINGS, BUILD_ORDER,
+    POWER_RATE_LOW, LOW_POWER_TURRET_MUL, BUILD_RADIUS, HARVEST_RATE, HARVEST_CARGO,
+    UNLOAD_RATE, ORE_RADIUS, SCENES, SAVE_DEFAULT,
+  };
+})();
