@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="Crimson Perimeter">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=4">
+  <link rel="stylesheet" href="styles.css?v=6">
 </head>
 <body>
   <a class="skip-link" href="#game">Skip to the battlefield</a>
@@ -55,6 +55,14 @@
 
             <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+            <div class="comms" id="comms" aria-live="polite" aria-label="Field comms"></div>
+
+            <button type="button" class="super-prompt" id="superPrompt" hidden>
+              <span class="sp-kicker">SUPERWEAPON READY</span>
+              <strong id="superPromptText">ORBITAL LANCE — TAP / CLICK TO TARGET</strong>
+              <kbd>G</kbd>
+            </button>
+
             <div class="title-prompt" id="titlePrompt" hidden>
               <span class="tp-kicker">THE BATTLEFIELD AWAITS</span>
               <strong>CLICK / TAP TO OPEN MISSION SELECT</strong>
@@ -95,8 +103,10 @@
               <span id="selDetail">Tap a unit or drag a box</span>
             </div>
             <div class="cmd-grid" role="group" aria-label="Unit commands">
-              <button type="button" class="cmd-btn" data-cmd="attackmove" aria-pressed="false" title="Attack-move (A)"><kbd>A</kbd><span>Attack Move</span></button>
-              <button type="button" class="cmd-btn" data-cmd="stop" title="Stop (S)"><kbd>S</kbd><span>Stop</span></button>
+              <button type="button" class="cmd-btn combat-only" data-cmd="attackmove" aria-pressed="false" title="Attack-move (A)"><kbd>A</kbd><span>Attack Move</span></button>
+              <button type="button" class="cmd-btn combat-only" data-cmd="stop" title="Stop (S)"><kbd>S</kbd><span>Stop</span></button>
+              <button type="button" class="cmd-btn building-only" data-cmd="repair" aria-pressed="false" title="Repair selected building (V)"><kbd>V</kbd><span>Repair</span></button>
+              <button type="button" class="cmd-btn building-only" data-cmd="sell" title="Sell selected building (X)"><kbd>X</kbd><span>Sell</span></button>
               <button type="button" class="cmd-btn" data-cmd="all" title="Select all combat units (F)"><kbd>F</kbd><span>All Army</span></button>
               <button type="button" class="cmd-btn" data-cmd="base" title="Centre on your base (C)"><kbd>C</kbd><span>Base View</span></button>
             </div>
@@ -104,7 +114,8 @@
 
           <div class="deck-mid">
             <div class="tab-row" role="tablist" aria-label="Production">
-              <button type="button" class="tab-btn" data-tab="structures" role="tab" aria-selected="true">Structures</button>
+              <button type="button" class="tab-btn" data-tab="base" role="tab" aria-selected="true">Base</button>
+              <button type="button" class="tab-btn" data-tab="defense" role="tab" aria-selected="false">Defense</button>
               <button type="button" class="tab-btn" data-tab="infantry" role="tab" aria-selected="false">Infantry</button>
               <button type="button" class="tab-btn" data-tab="vehicles" role="tab" aria-selected="false">Vehicles</button>
               <span class="prod-status" id="prodStatus"></span>
@@ -128,18 +139,23 @@
         <div class="key-row"><span class="who">CAMERA</span><span>Arrow keys pan · mouse to screen edge · middle-drag · minimap</span></div>
         <div class="key-row"><span class="who">SELECT</span><span>Left-click a unit · drag a box around units · <kbd>F</kbd> selects every combat unit · click your buildings for details</span></div>
         <div class="key-row"><span class="who">ORDERS</span><span>Right-click ground to move · right-click enemy to attack · <kbd>A</kbd> attack-move · <kbd>S</kbd> stop · <kbd>C</kbd> centre base</span></div>
-        <div class="key-row"><span class="who">BUILD</span><span><kbd>Tab</kbd> switches production tab · <kbd>1</kbd>–<kbd>7</kbd> builds the numbered item · <kbd>Esc</kbd> cancels placement</span></div>
-        <div class="key-row"><span class="who">SPEED</span><span><kbd>−</kbd> slower · <kbd>=</kbd> faster · top-bar speed buttons (½×, 1×, 1.5×, 2×) · <kbd>P</kbd> pause · <kbd>H</kbd> guide</span></div>
-        <div class="key-row"><span class="who">TOUCH</span><span>Tap a unit, then tap ground to move or an enemy to attack · drag the map to pan · <b>All Army</b>, <b>Attack Move</b>, <b>Stop</b> and <b>Base View</b> are in the deck</span></div>
+        <div class="key-row"><span class="who">BUILD</span><span><kbd>Tab</kbd> cycles Base → Defense → Infantry → Vehicles · <kbd>Q</kbd><kbd>W</kbd><kbd>E</kbd><kbd>R</kbd><kbd>T</kbd><kbd>Y</kbd> build items in the active tab · <kbd>Esc</kbd> cancels placement</span></div>
+        <div class="key-row"><span class="who">BASE</span><span><kbd>V</kbd> repair selected building (drains credits) · <kbd>X</kbd> sell it for 50% · select Barracks / War Factory and right-click ground to set its rally point · <kbd>G</kbd> arm the Orbital Lance</span></div>
+        <div class="key-row"><span class="who">GROUPS</span><span><kbd>Shift</kbd> + <kbd>1</kbd>–<kbd>9</kbd> assign/add selected units to a control group · <kbd>Ctrl</kbd>/<kbd>Alt</kbd> + digit replaces a group · <kbd>1</kbd>–<kbd>9</kbd> recall it</span></div>
+        <div class="key-row"><span class="who">SPEED</span><span><kbd>−</kbd> slower · <kbd>=</kbd> faster · top-bar speed buttons (½×, 1×, 1.5×, 2×) · <kbd>P</kbd> pause · <kbd>H</kbd> guide · <kbd>M</kbd> sound</span></div>
+        <div class="key-row"><span class="who">TOUCH</span><span>Tap a unit, then tap ground to move or an enemy to attack · drag to pan · select your building, then tap ground to set a producer's rally · <b>Repair</b>/<b>Sell</b> replace Attack Move/Stop while a building is selected · tap the superweapon prompt, then tap a target</span></div>
       </article>
       <article class="manual-card">
         <h2><span class="card-mark"></span>Build, harvest, power</h2>
         <ul class="tips">
-          <li><b>Credits buy everything.</b> Your Refinery comes with an automated Harvester. Each new Refinery adds another.</li>
-          <li><b>Power matters.</b> If demand exceeds supply, production slows to 55% and your defences fire at half speed. Build Power Plants before they are needed.</li>
+          <li><b>Credits buy everything.</b> Each Refinery comes with an automated Harvester; new Refineries add more. Harvesters are unarmed — protect them.</li>
+          <li><b>Power matters.</b> If demand exceeds supply, production slows to 55%, defences fire slower and <b>superweapons stop charging</b>. Build Power Plants ahead of demand.</li>
           <li><b>Place structures on open ground</b> within 14 tiles of your base. Structures under construction are vulnerable; finished buildings block movement.</li>
-          <li><b>Production shortcuts:</b> Barracks for infantry; War Factory (needs Refinery + Barracks) for vehicles; Tech Lab (needs War Factory) unlocks Siege Mortars. New units rally at the front of your base.</li>
-          <li><b>Harvesters are automatic</b> and do not fight. Losses slow your income — build another Refinery when the front moves.</li>
+          <li><b>Four production tabs:</b> Base, Defense, Infantry, Vehicles. Barracks trains infantry; War Factory (Refinery + Barracks) builds vehicles; Tech Lab (War Factory) unlocks Siege Mortars, Lancers, Arc Pylons and the Orbital Lance.</li>
+          <li><b>Run the base:</b> select a building to swap the command buttons to <b>Repair</b> (V, costs credits as it heals) and <b>Sell</b> (X, 50% refund; the Command Post cannot be sold). Select a Barracks or War Factory and right-click / tap ground to set its rally point.</li>
+          <li><b>Superweapons:</b> the Orbital Lance charges for 75s while powered, then press <b>G</b> or tap the ready prompt and pick a target. Crimson Storm Arrays charge for 95s and hit your base — destroy them or cut their power to stall the countdown. Each side may build only one superweapon.</li>
+          <li><b>Veterancy:</b> units earn XP from kills. A Veteran deals +15% damage; an Elite deals +30% and moves 10% faster.</li>
+          <li><b>Fresh units rally</b> at their producer's rally point (base front by default), so armies gather before the push.</li>
         </ul>
       </article>
       <article class="manual-card">
@@ -150,17 +166,21 @@
           <li><b>Scout Buggy</b> — 250 cr. Fast raider; mows down infantry but dies quickly to tanks.</li>
           <li><b>Battle Tank</b> — 400 cr. Balanced armour and firepower; the backbone of a push.</li>
           <li><b>Siege Mortar</b> — 650 cr. Long-range splash artillery; outranges turrets and flattens structures. Slow and fragile if caught.</li>
+          <li><b>Lancer</b> — 800 cr. Tech Lab beam tank. Its instant particle lance hits armour and buildings hard; pair it with a screen of tanks.</li>
+          <li><b>Arc Pylon</b> — 1000 cr. Tech Lab defence that arcs lightning between up to three targets. Excellent against clumped armour and infantry.</li>
+          <li><b>Crimson Incinerator</b> — flame infantry. Short-range splash; never let it catch clumped infantry. <b>Crimson Juggernaut</b> — 620 HP heavy tank; focus it with Rocket Troopers, Lancers or your own armour.</li>
           <li><b>Autocannon</b> and <b>Rocket Battery</b> — static defences. Autocannon handles infantry and buggies; Rocket Batteries handle armour at long range.</li>
+          <li><b>Orbital Lance / Storm Array</b> — superweapons. The Lance is yours to fire with <b>G</b>; the Storm Array is the Crimson answer. Their charge bars are shown on the buildings and in the top bar countdown.</li>
         </ul>
       </article>
       <article class="manual-card">
         <h2><span class="card-mark"></span>Speed &amp; field notes</h2>
         <ul class="tips">
-          <li><b>Control the pace.</b> Use <b>½×</b> to learn the opening, <b>1×</b> for a standard battle, and <b>1.5× / 2×</b> to move an army across the map or run a production push. Speed affects units, harvesting, construction and enemy waves — not the interface.</li>
-          <li><b>Mission select:</b> five fronts. Clear a mission to unlock the next and set a best time.</li>
-          <li><b>Lose condition:</b> your Command Post falls. It is the building with the tall antenna — defend it.</li>
+          <li><b>Control the pace.</b> Use <b>½×</b> to learn the opening, <b>1×</b> for a standard battle, and <b>1.5× / 2×</b> to move an army across the map or run a production push. Speed affects units, harvesting, construction, enemy waves and even superweapon charge timers — not the interface.</li>
+          <li><b>Mission select:</b> five fronts. Clear a mission to unlock the next and set a best time. Reinforcements arrive during longer battles.</li>
+          <li><b>Lose condition:</b> your Command Post falls. It is the building with the tall antenna — defend it. <b>Superweapons</b> can knock out your power grid, so build spare Power Plants and keep the Storm Array in mind.</li>
           <li><b>Relay towers</b> in Tinseltown are military targets; destroy all three to win.</li>
-          <li><b>Attack-move</b> stops your units to engage enemies on the way. Normal move keeps them moving; they still fire at whatever is in range.</li>
+          <li><b>Attack-move</b> stops your units to engage enemies on the way. Normal move keeps them moving; they still fire at whatever is in range. Use control groups to flank, and repair between waves.</li>
         </ul>
       </article>
     </section>
@@ -177,7 +197,7 @@
         <div>
           <div class="mission-kicker">FIELD COMMAND · FIVE FRONTS</div>
           <h2 id="missionTitle">Choose a front</h2>
-          <p class="mission-sub">Five iconic theatres, reimagined as original real-time command operations. Clear a front to unlock the next. Use the speed controls to set your pace.</p>
+          <p class="mission-sub">Five iconic theatres, reimagined as original real-time command operations. Build a base, run its power and economy, unlock Lancers, Arc Pylons and superweapons, and use the speed controls to set your pace. Clear a front to unlock the next.</p>
         </div>
         <button type="button" class="dialog-close" data-close-missions aria-label="Close mission select">×</button>
       </header>
@@ -216,19 +236,23 @@
         <div class="guide-grid">
           <article class="guide-card"><span class="guide-num">01</span><h3>Mouse &amp; keyboard</h3>
             <ul class="guide-list">
-              <li><b>Camera:</b> arrow keys; nudge the mouse to the edge; middle-drag; or click the tactical map.</li>
-              <li><b>Select:</b> left-click a unit; drag a box on open ground for multiple units; <b>F</b> selects all combat units; click a building for its details.</li>
+              <li><b>Camera:</b> arrow keys; nudge the mouse to the edge; middle-drag; or click/drag the tactical map.</li>
+              <li><b>Select:</b> left-click a unit; drag a box on open ground; <b>F</b> selects all combat units; click one of your buildings for details. Shift adds to a selection.</li>
               <li><b>Orders:</b> right-click ground to move, right-click an enemy to attack; <b>A</b> + click is attack-move; <b>S</b> stops; <b>C</b> centres on your base.</li>
-              <li><b>Build:</b> click a production tab and item, then click a valid site for structures. <b>Tab</b> cycles tabs; <b>1–7</b> picks an item; <b>Esc</b> cancels. New units rally at the front of your base.</li>
+              <li><b>Build:</b> <b>Tab</b> cycles Base → Defense → Infantry → Vehicles; <b>Q W E R T Y</b> build the six item slots in the active tab; click a structure item then a valid site; <b>Esc</b> cancels placement.</li>
+              <li><b>Run the base:</b> select one of your buildings and press <b>V</b> to repair or <b>X</b> to sell. Select a Barracks or War Factory and right-click ground to set its rally point.</li>
+              <li><b>Control groups:</b> <b>Shift+1–9</b> assigns/adds selected units; <b>Ctrl/Alt+1–9</b> replaces a group; <b>1–9</b> recalls it. Control groups are keyboard-only; touch uses All Army.</li>
+              <li><b>Superweapon:</b> when the Orbital Lance is ready, press <b>G</b> (or click the prompt) then click the target; right-click or Esc cancels. <b>P</b> pauses, <b>H</b> guide, <b>M</b> sound.</li>
             </ul>
           </article>
           <article class="guide-card"><span class="guide-num">02</span><h3>Touch controls</h3>
             <ul class="guide-list">
-              <li><b>Play entirely by finger:</b> tap a friendly unit to select it, then tap open ground to move or an enemy to attack.</li>
-              <li><b>All Army</b> selects every combat unit; <b>Attack Move</b> arms a tap-to-engage command; <b>Stop</b> halts; <b>Base View</b> recentres.</li>
-              <li><b>Pan:</b> drag the battlefield with one finger, or tap the tactical map. Pinch zoom is not used — the map is fixed-scale for clarity.</li>
-              <li><b>Build:</b> tap Structures / Infantry / Vehicles, tap an item, then tap open ground near your base to place it. Tap the active item again (or press Esc / right-click) to cancel placement.</li>
-              <li>All HUD, mission cards, guide and result buttons are touch-sized. Safe-area padding keeps controls clear of rounded edges and the home indicator.</li>
+              <li><b>Play entirely by finger:</b> tap a friendly unit to select it, then tap open ground to move or an enemy to attack. Drag the battlefield to pan; tap or drag the tactical map to jump.</li>
+              <li><b>Command deck:</b> All Army, Attack Move, Stop and Base View are finger-sized. When one of your buildings is selected, Attack Move/Stop switch to <b>Repair</b> and <b>Sell</b>.</li>
+              <li><b>Build:</b> tap Base / Defense / Infantry / Vehicles, tap an item, then tap open ground near your base to place a structure. Tap the active item again to cancel placement.</li>
+              <li><b>Rally:</b> tap a Barracks or War Factory, then tap open ground to move its rally point; a flag marks it while selected.</li>
+              <li><b>Superweapon:</b> when the Orbital Lance prompt appears, tap it, then tap the target on the map. Right-click/Esc cancel only applies with a keyboard attached; otherwise tap the prompt again.</li>
+              <li>All HUD, tab, item, mission and guide buttons are touch-sized. Safe-area padding keeps controls clear of rounded edges and the home indicator; dialogs scroll by finger.</li>
             </ul>
           </article>
           <article class="guide-card"><span class="guide-num">03</span><h3>The war economy</h3>
@@ -236,8 +260,10 @@
               <li><b>Credits</b> pay for construction and units. Ore patches are marked by amber crystal fields.</li>
               <li><b>Refineries</b> come with an automated Harvester. Harvesters mine 250 credits of ore, return to the nearest Refinery and repeat. They do not fight.</li>
               <li>Build additional <b>Refineries</b> to add harvesters and shorten trips. Protect them and your harvesters from raids.</li>
-              <li><b>Power:</b> Power Plants supply +110; most buildings use some. If demand exceeds supply, production runs at 55% and your defences fire at reduced cadence.</li>
-              <li>Structures must be placed on open ground within 14 tiles of your base. Buildings under construction cannot work or be used as prerequisites until finished.</li>
+              <li><b>Power:</b> Power Plants supply +110; most buildings use some. If demand exceeds supply, production runs at 55%, defences fire at reduced cadence and superweapons stop charging — for the Crimson base too.</li>
+              <li>Structures go on open ground within 14 tiles of your base. Buildings under construction cannot work or satisfy prerequisites until finished.</li>
+              <li><b>Repair and sell:</b> select a building and press V / Repair to heal it (24 HP/s, costs 0.5 credit per HP) or X / Sell for a 50% refund. The Command Post cannot be sold.</li>
+              <li><b>Uniqueness:</b> you may hold only one Orbital Lance and each side only one superweapon structure at a time.</li>
             </ul>
           </article>
           <article class="guide-card"><span class="guide-num">04</span><h3>Structures</h3>
@@ -246,9 +272,12 @@
               <li><b>Ore Refinery</b> — 700. Processes ore, adds a Harvester, uses 30 power.</li>
               <li><b>Barracks</b> — 400. Trains Riflemen and Rocket Troopers, uses 20 power. Needed for a War Factory.</li>
               <li><b>War Factory</b> — 900. Builds vehicles, uses 40 power. Requires Refinery and Barracks.</li>
-              <li><b>Tech Lab</b> — 1000. Unlocks Siege Mortars, uses 50 power. Requires War Factory.</li>
-              <li><b>Autocannon</b> — 350. Rapid defence against infantry and light vehicles; requires Barracks.</li>
-              <li><b>Rocket Battery</b> — 600. Long-range anti-armour defence; requires War Factory.</li>
+              <li><b>Tech Lab</b> — 1000. Unlocks Siege Mortars, Lancers, Arc Pylons and the Orbital Lance; uses 50 power. Requires War Factory.</li>
+              <li><b>Orbital Lance</b> — 1800, 80 power. Superweapon; charges 75s, then fire with G/prompt. One only. Requires Tech Lab.</li>
+              <li><b>Autocannon</b> — 350, 15 power. Rapid anti-infantry/light-vehicle defence; requires Barracks.</li>
+              <li><b>Rocket Battery</b> — 600, 25 power. Long-range anti-armour defence; requires War Factory.</li>
+              <li><b>Arc Pylon</b> — 1000, 30 power. Chain lightning arcs between up to three targets within 96 px; requires Tech Lab.</li>
+              <li><b>Crimson Storm Array</b> — enemy superweapon (1100 HP). Charges 95s and hits your base with lightning. Destroy it or drain its power. Found in Paris and Moscow.</li>
             </ul>
           </article>
           <article class="guide-card"><span class="guide-num">05</span><h3>Army &amp; counters</h3>
@@ -258,26 +287,39 @@
               <li><b>Scout Buggy — 250:</b> fast anti-infantry raider; keep it away from tanks.</li>
               <li><b>Battle Tank — 400:</b> all-round armour. Mass them and attack-move.</li>
               <li><b>Siege Mortar — 650:</b> outranges Rocket Batteries and flattens buildings; needs a Tech Lab. Slow and easily caught — screen it.</li>
-              <li>Units auto-fire at targets in range when idle and return fire on the move. Attack-move makes them stop and clear enemies along the route, then continue; fresh units gather at the base-front rally point.</li>
-              <li>Enemy turrets slow down if their power plants are destroyed. Hitting power is a valid tactic.</li>
+              <li><b>Lancer — 800:</b> Tech Lab beam tank. Instant-hit particle lance is excellent against armour and structures; weaker against swarms of infantry.</li>
+              <li><b>Crimson Incinerator:</b> short-range flame infantry with splash; spread your infantry or burn it down at range. <b>Crimson Juggernaut:</b> 620 HP heavy tank; focus with Rocket Troopers, Lancers or armour.</li>
+              <li>Units auto-fire at targets in range when idle and return fire on the move. Attack-move stops to clear enemies along the route; fresh units gather at their producer's rally point.</li>
+              <li><b>Veterancy:</b> kills earn XP. Veteran (120 XP): +15% damage. Elite (360 XP): +30% damage and +10% speed. Chevrons show a unit's rank; enemy units rank up too.</li>
+              <li>Enemy turrets and superweapons stall when their power is short. Raiding Power Plants is a valid tactic.</li>
             </ul>
           </article>
           <article class="guide-card"><span class="guide-num">06</span><h3>Speed control &amp; tempo</h3>
             <ul class="guide-list">
               <li><b>Speed buttons (top bar):</b> ½×, 1×, 1.5×, 2×. Keyboard <b>−</b> and <b>=</b> step through the same speeds.</li>
-              <li>Speed scales the whole simulation — movement, combat, harvesting, construction, queues and enemy waves — but not interface response.</li>
+              <li>Speed scales the whole simulation — movement, combat, harvesting, construction, queues, enemy waves and superweapon charge timers — but not interface response.</li>
               <li><b>Pause</b> (P or top bar) freezes everything while you read the guide or re-plan. You can change speed while paused.</li>
               <li>Use ½× to learn your opening build, 1× for normal command, and 2× between battles or while an attack is already rolling.</li>
               <li>Speed is remembered for your next session.</li>
             </ul>
           </article>
-          <article class="guide-card"><span class="guide-num">07</span><h3>The five fronts</h3>
+          <article class="guide-card"><span class="guide-num">07</span><h3>Superweapons &amp; command craft</h3>
+            <ul class="guide-list">
+              <li><b>Orbital Lance (yours):</b> charge bar fills over 75s while your base has spare power. When ready, press G or click the prompt, then aim anywhere. The strike damages every enemy unit and building in the blast; use it on a base cluster, a Rocket Battery line or the Storm Array's power grid.</li>
+              <li><b>Crimson Storm Array (theirs):</b> countdown appears in the top bar. At zero it hammers your Command Post area with lightning. Destroy the Array itself or destroy enough of their Power Plants to stall the charge.</li>
+              <li><b>Control groups:</b> assign your strike group to group 1, your defence group to group 2, and a harvester-hunting squad to group 3. Shift+digit adds, digit recalls.</li>
+              <li><b>Combined arms:</b> tanks soak fire; Rocket Troopers and Lancers kill armour; Siege Mortars outrange defences; Arc Pylons and Rocket Batteries cover the base; Rifles and Buggy screens handle Incinerators.</li>
+              <li><b>Rally and repair:</b> set forward barracks/factory rally points near the front, and repair damaged buildings between waves instead of rebuilding from scratch.</li>
+              <li><b>Reinforcements:</b> every front sends scripted friendly reinforcements during a long fight — watch the comms feed and put them to work.</li>
+            </ul>
+          </article>
+          <article class="guide-card"><span class="guide-num">08</span><h3>The five fronts</h3>
             <ul class="guide-list">
               <li><b>01 Bay Dawn — San Francisco Bay.</b> Opening. Destroy the Crimson forward HQ; your first base lacks a War Factory.</li>
-              <li><b>02 Liberty Mall — Washington, D.C.</b> Standard. Hold the mall against waves and break the staging HQ.</li>
-              <li><b>03 Tinseltown — Hollywood Hills.</b> Hard. Destroy the three Crimson Relay Towers jamming the coast.</li>
-              <li><b>04 City of Light — Paris, Seine.</b> Brutal. Crack a layered Rocket Battery ring and drop the citadel HQ.</li>
-              <li><b>05 Red Square — Moscow, Kremlin.</b> Legendary. Break the Crimson High Command in the snow.</li>
+              <li><b>02 Liberty Mall — Washington, D.C.</b> Standard. Hold the mall against waves and break the staging HQ; Incinerators join the defence.</li>
+              <li><b>03 Tinseltown — Hollywood Hills.</b> Hard. Destroy the three Crimson Relay Towers; late waves bring Incinerators and a Juggernaut.</li>
+              <li><b>04 City of Light — Paris, Seine.</b> Brutal. Crack a layered Rocket Battery ring, an Arc Pylon and a Storm Array to drop the citadel HQ.</li>
+              <li><b>05 Red Square — Moscow, Kremlin.</b> Legendary. Your own Orbital Lance and Arc Pylon are pre-built. Break the Storm Array's power and the High Command before their Juggernauts and late waves overwhelm you.</li>
               <li>Clearing a front unlocks the next and saves a best time. Losing your Command Post ends the operation.</li>
             </ul>
           </article>
@@ -290,8 +332,8 @@
     </div>
   </dialog>
 
-  <script src="js/data.js?v=4"></script>
-  <script src="js/audio.js?v=1"></script>
-  <script src="js/game.js?v=10"></script>
+  <script src="js/data.js?v=9"></script>
+  <script src="js/audio.js?v=2"></script>
+  <script src="js/game.js?v=15"></script>
 </body>
 </html>

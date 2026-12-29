@@ -7,7 +7,7 @@
   const {
     TILE, MAP_W, MAP_H, WORLD_W, WORLD_H, VIEW_W, VIEW_H, SAVE_KEY, SPEEDS,
     PLAYER, ENEMY, TEAM, BASE_ANCHOR, BASE_CLEAR, CORRIDOR, BASE_LAYOUT,
-    UNITS, UNIT_GROUPS, BUILDINGS, BUILD_ORDER,
+    UNITS, UNIT_GROUPS, BUILDINGS, BUILD_GROUPS, BUILD_ORDER, BUILD_KEYS,
     POWER_RATE_LOW, LOW_POWER_TURRET_MUL, BUILD_RADIUS, HARVEST_RATE, HARVEST_CARGO,
     UNLOAD_RATE, ORE_RADIUS, SCENES, SAVE_DEFAULT,
   } = D;
@@ -95,9 +95,11 @@
       placing: null, attackMove: false, hover: { x: 0, y: 0, active: false, valid: false, tx: 0, ty: 0 },
       pointer: { x: 0, y: 0, inside: false, type: 'mouse' },
       drag: null, keys: new Set(), prod: { infantry: { queue: [], progress: 0 }, vehicles: { queue: [], progress: 0 } },
-      tab: 'structures', waves: [], waveIndex: 0, stats: { kills: 0, lost: 0, bldLost: 0, built: 0, structures: 0, ore: 0 },
+      tab: 'base', waves: [], waveIndex: 0, stats: { kills: 0, lost: 0, bldLost: 0, built: 0, structures: 0, ore: 0 },
       result: null, toastUntil: 0, ui: {}, dialogOpen: false, autoPause: true, started: false,
       weather: [], attackMoveMode: false, buildBlock: new Int16Array(MAP_W * MAP_H), pathRng: 1,
+      groups: {}, superTargeting: null, screenFlash: 0, screenFlashColor: '#d9f7ff', shake: 0, decals: [],
+      reinforcementsQueue: [], lastBaseAlert: -99, lastHarvesterAlert: -99, lowPowerPrev: false, commsSerial: 0,
     };
   }
 
@@ -681,7 +683,8 @@
       left: tx * TILE, top: ty * TILE, w: size * TILE, h: size * TILE,
       rect: { x: tx * TILE, y: ty * TILE, w: size * TILE, h: size * TILE },
       hp, maxHp: hp, buildLeft: completed ? 0 : def.time, cd: 0, angle: -Math.PI / 2, flash: 0, dead: false, target: null,
-      selected: false, muzzle: 0, hitTime: 0,
+      selected: false, muzzle: 0, hitTime: 0, rallyX: null, rallyY: null, repairing: false, lastHitBy: null,
+      charge: 0, chargeReady: false, strikeTimer: 0, lastMilestone: 0, superNotified: false, lowWarned: false,
     };
     b.completed = completed;
     G.buildings.push(b);
@@ -696,6 +699,7 @@
       selected: false, cd: opts.cd || 0, flash: 0, angle: opts.angle == null ? -Math.PI / 2 : opts.angle, muzzle: 0,
       order: { type: 'idle' }, engage: null, path: null, pathGoalX: undefined, pathGoalY: undefined, pathIndex: 0, needsRepath: false, repathTimer: 0,
       cargo: 0, phase: 'seek', oreTarget: null, refineryTarget: null, unloadAcc: 0, harvestPulse: 0, spawnedAt: G.time,
+      xp: 0, rank: 0, lastHitBy: null, rallyX: null, rallyY: null,
     };
     if (def.support) { u.maxCargo = HARVEST_CARGO; }
     if (opts.order) u.order = opts.order;
@@ -749,16 +753,69 @@
   // Damage / destruction
   // -------------------------------------------------------------------------
   function addEffect(type, x, y, opts = {}) {
-    const e = { type, x, y, life: opts.life == null ? 0.4 : opts.life, maxLife: opts.life == null ? 0.4 : opts.life, r: opts.r || 0, r1: opts.r1 || 0, color: opts.color || '#ffcf8a', text: opts.text || '', vy: opts.vy || 0 };
+    const e = {
+      type, x, y, life: opts.life == null ? 0.4 : opts.life, maxLife: opts.life == null ? 0.4 : opts.life,
+      r: opts.r || 0, r1: opts.r1 || 0, color: opts.color || '#ffcf8a', text: opts.text || '',
+      vx: opts.vx || 0, vy: opts.vy || 0, x2: opts.x2, y2: opts.y2, width: opts.width || 2, pts: opts.pts || null,
+      angle: opts.angle || 0, seed: Math.random(),
+    };
     G.effects.push(e);
-    if (G.effects.length > 160) G.effects.splice(0, G.effects.length - 160);
+    if (G.effects.length > 280) G.effects.splice(0, G.effects.length - 280);
+    return e;
+  }
+  function addDecal(x, y, r) {
+    G.decals.push({ x, y, r, life: 26, maxLife: 26, seed: Math.random() });
+    if (G.decals.length > 140) G.decals.shift();
   }
   function addBoom(x, y, r, big) {
-    addEffect('boom', x, y, { r: r * 0.3, r1: r, life: big ? 0.7 : 0.42, maxLife: big ? 0.7 : 0.42, color: big ? '#ffd08a' : '#ffc47a' });
-    if (big) addEffect('boom', x + rand(-r * 0.4, r * 0.4), y + rand(-r * 0.4, r * 0.4), { r: r * 0.2, r1: r * 0.7, life: 0.6, maxLife: 0.6, color: '#ff9a5a' });
+    addEffect('boom', x, y, { r: r * 0.25, r1: r, life: big ? 0.78 : 0.46, maxLife: big ? 0.78 : 0.46, color: big ? '#ffd08a' : '#ffc47a' });
+    addEffect('glow', x, y, { r: r * (big ? 0.95 : 0.6), life: big ? 0.42 : 0.26, maxLife: big ? 0.42 : 0.26, color: big ? '#fff0c8' : '#ffe3ae' });
+    if (big) addEffect('boom', x + rand(-r * 0.4, r * 0.4), y + rand(-r * 0.4, r * 0.4), { r: r * 0.2, r1: r * 0.7, life: 0.65, maxLife: 0.65, color: '#ff9a5a' });
+    const puffs = big ? 5 : 2;
+    for (let i = 0; i < puffs; i++) addEffect('smoke', x + rand(-r * 0.5, r * 0.5), y + rand(-r * 0.5, r * 0.4), { r: r * rand(0.18, 0.34), life: rand(0.8, 1.4), maxLife: 1.4, color: '#383732', vx: rand(-9, 9), vy: rand(-22, -6) });
+    const bits = big ? 8 : 3;
+    for (let i = 0; i < bits; i++) addEffect('debris', x, y, { life: rand(0.35, 0.8), maxLife: 0.8, color: i % 2 ? '#ffcf8a' : '#ff9060', vx: rand(-95, 95), vy: rand(-95, -10), r: rand(1.2, 2.8) });
+    if (big) addDecal(x, y, r * 0.78);
+    if (G.state === 'playing') G.shake = Math.max(G.shake || 0, big ? 6 : 2.2);
     A.sfx(big ? 'bigboom' : 'boom');
   }
   function addFloatText(text, x, y, color) { addEffect('float', x, y, { text, color, life: 1.1, maxLife: 1.1, vy: -24 }); }
+  function rankName(rank) { return rank >= 2 ? 'Elite' : rank >= 1 ? 'Veteran' : 'Rookie'; }
+  function unitDamage(u) { return u.def.damage * (1 + 0.15 * (u.rank || 0)); }
+  function awardKillXp(killer, target) {
+    if (!killer || killer.kind !== 'unit' || killer.dead || !target || killer.owner === target.owner) return;
+    const xp = target.kind === 'building' ? 110 : (target.def.role === 'Infantry' ? 35 : 80);
+    killer.xp = (killer.xp || 0) + xp;
+    let newRank = killer.rank || 0;
+    if (killer.xp >= 360) newRank = 2; else if (killer.xp >= 120) newRank = 1;
+    if (newRank > (killer.rank || 0)) {
+      killer.rank = newRank;
+      addFloatText(newRank >= 2 ? 'ELITE' : 'VETERAN', killer.x, killer.y - killer.radius - 14, '#ffe2a0');
+      addEffect('rank', killer.x, killer.y, { life: 0.8, maxLife: 0.8, color: '#ffe2a0' });
+      A.sfx('promote');
+      if (killer.owner === PLAYER) pushComms(`${killer.def.name} promoted to ${rankName(newRank)}`, 'good', { tag: 'FIELD', sfx: false, ms: 4200 });
+    }
+  }
+  function pushComms(text, tone, opts = {}) {
+    const box = $id('comms');
+    if (!box || !G) return;
+    const now = performance.now();
+    if (G._lastCommsText === text && now - (G._lastCommsAt || 0) < 1100) return;
+    G._lastCommsText = text; G._lastCommsAt = now;
+    const el = document.createElement('div');
+    el.className = 'comms-line ' + (tone || 'info');
+    el.innerHTML = `<span class="comms-tag">${opts.tag || 'FIELD'}</span><span class="comms-text">${text}</span>`;
+    box.appendChild(el);
+    while (box.children.length > 4) box.removeChild(box.firstChild);
+    requestAnimationFrame(() => { el.classList.add('show'); });
+    const life = opts.ms || 8000;
+    setTimeout(() => { el.classList.remove('show'); setTimeout(() => { if (el.parentNode === box) box.removeChild(el); }, 380); }, life);
+    if (opts.sfx !== false) {
+      if (tone === 'alert') A.sfx('alarm', { vol: 0.75 });
+      else A.sfx('comms', { vol: 0.5 });
+    }
+  }
+  function clearComms() { const box = $id('comms'); if (box) box.innerHTML = ''; }
   function classOf(entity) {
     if (entity.kind === 'building') return 'bld';
     return entity.def.role === 'Infantry' ? 'inf' : 'veh';
@@ -776,14 +833,30 @@
     let dmg = amount * (mult ? (mult[classOf(target)] == null ? 1 : mult[classOf(target)]) : 1);
     target.hp -= dmg;
     target.flash = 0.12;
+    if (opts.attacker && opts.attacker.owner !== target.owner) target.lastHitBy = opts.attacker;
     if (target.kind === 'unit') {
-      if (target.owner === PLAYER) target.lastHitBy = attackerOwner;
       addEffect('spark', target.x + rand(-4, 4), target.y + rand(-4, 4), { life: 0.18, color: '#ffe0a8', r: 3, r1: 9 });
+    }
+    if (target.owner === PLAYER && G.state === 'playing') {
+      if (target.kind === 'building') {
+        if (G.time - (G.lastBaseAlert == null ? -99 : G.lastBaseAlert) > 12) {
+          G.lastBaseAlert = G.time;
+          pushComms('Our base is under attack!', 'alert', { tag: 'ALERT', ms: 5200 });
+          A.sfx('alarm');
+        }
+      } else if (target.def.support) {
+        if (G.time - (G.lastHarvesterAlert == null ? -99 : G.lastHarvesterAlert) > 14) {
+          G.lastHarvesterAlert = G.time;
+          pushComms('Harvester under attack!', 'alert', { tag: 'ALERT', ms: 4200 });
+          A.sfx('alarm', { vol: 0.65 });
+        }
+      }
     }
     if (target.hp <= 0) destroyEntity(target, attackerOwner);
   }
   function destroyEntity(target, attackerOwner) {
     if (target.dead) return;
+    const killer = target.lastHitBy;
     target.dead = true;
     target.hp = 0;
     if (target.kind === 'unit') {
@@ -799,6 +872,12 @@
       addBoom(target.x, target.y, Math.max(46, target.w * 0.48), true);
       addBoom(target.x + rand(-20, 20), target.y + rand(-16, 16), 40, false);
       if (target.owner === ENEMY) G.stats.kills++; else G.stats.lost++;
+      if (target.type === 'relay' && G.scene.objectiveType === 'relays') {
+        const alive = G.buildings.filter((b) => b.owner === ENEMY && b.type === 'relay' && !b.dead).length;
+        if (alive > 0) pushComms(`Crimson Relay destroyed — ${alive} remaining`, 'good', { tag: 'INTEL', ms: 4600, sfx: false });
+      }
+      if (target.type === 'storm' && target.owner === ENEMY) pushComms('Storm Array destroyed — superweapon threat neutralised', 'good', { tag: 'HQ', ms: 5600 });
+      if (target.type === 'lance' && target.owner === PLAYER) pushComms('Orbital Lance lost!', 'alert', { tag: 'ALERT', ms: 4600 });
       if (target.type === 'hq') {
         if (target.owner === ENEMY) {
           if (G.scene.objectiveType === 'hq') finishMission('victory');
@@ -811,6 +890,7 @@
         if (checkRelays()) finishMission('victory');
       }
     }
+    awardKillXp(killer, target);
     if (G.state === 'playing') checkObjective();
   }
   function checkRelays() {
@@ -887,7 +967,9 @@
   function structureLockReason(type) {
     const def = BUILDINGS[type];
     const missing = missingRequirements(PLAYER, def.req);
-    return missing.length ? `NEED ${missing.map((r) => BUILDINGS[r].name.toUpperCase()).join(' + ')}` : '';
+    if (missing.length) return `NEED ${missing.map((r) => BUILDINGS[r].name.toUpperCase()).join(' + ')}`;
+    if (def.unique && G.buildings.some((b) => b.owner === PLAYER && b.type === type && !b.dead)) return 'LIMIT 1';
+    return '';
   }
   function unitButtonAvailable(type) { return !unitLockReason(type); }
   function structureButtonAvailable(type) { return !structureLockReason(type); }
@@ -961,10 +1043,82 @@
     if (b.owner === PLAYER) {
       G.stats.structures++;
       if (b.def.spawns && b.def.spawns.includes('harvester')) spawnHarvesterFor(b);
-      showToast(`${b.def.name} online`, 'good', 1500);
+      if (b.def.superweapon) pushComms(`${b.def.name} online — charging`, 'info', { tag: 'HQ', ms: 5200, sfx: false });
+      else pushComms('Construction complete', 'good', { tag: 'HQ', ms: 5000 });
       A.sfx('ready');
     }
     if (b.owner === ENEMY && (b.type === 'barracks' || b.type === 'factory')) { /* waves already handle themselves */ }
+  }
+  function selectedOwnBuilding() {
+    if (!G.selection.buildingId) return null;
+    return G.buildings.find((b) => b.id === G.selection.buildingId && b.owner === PLAYER && !b.dead) || null;
+  }
+  function toggleRepair() {
+    if (G.state !== 'playing' || G.paused) return;
+    const b = selectedOwnBuilding();
+    if (!b) { showToast('Select one of your buildings first', 'warn', 1500); A.sfx('deny'); return; }
+    if (!b.completed) { showToast('Finish construction before repairing', 'warn', 1600); A.sfx('deny'); return; }
+    if (b.hp >= b.maxHp - 0.01) { showToast(`${b.def.name} is already at full health`, '', 1400); return; }
+    if (!b.repairing && G.credits < 1) { showToast('Not enough credits to repair', 'warn', 1600); A.sfx('deny'); return; }
+    b.repairing = !b.repairing;
+    A.sfx('click');
+    showToast(b.repairing ? `Repairing ${b.def.name} — drains credits as it heals` : 'Repair stopped', '', 1800);
+    updateHud();
+  }
+  function updateRepairs(dt) {
+    for (const b of G.buildings.slice()) {
+      if (b.dead || !b.repairing) continue;
+      if (b.owner !== PLAYER || !b.completed) { b.repairing = false; continue; }
+      if (b.hp >= b.maxHp - 0.01) {
+        b.hp = b.maxHp; b.repairing = false;
+        pushComms(`${b.def.name} repaired`, 'good', { tag: 'FIELD', ms: 3200, sfx: false });
+        A.sfx('ready', { vol: 0.35 });
+        continue;
+      }
+      if (G.credits <= 0) { b.repairing = false; showToast('Repair halted — out of credits', 'warn', 1800); continue; }
+      const heal = Math.min(24 * dt, b.maxHp - b.hp);
+      const cost = heal * 0.5;
+      if (G.credits < cost) {
+        const frac = G.credits / Math.max(0.0001, cost);
+        b.hp += heal * frac; G.credits = 0; b.repairing = false;
+      } else {
+        b.hp += heal; G.credits -= cost;
+        if (Math.random() < dt * 7) addEffect('spark', b.x + rand(-b.w * 0.35, b.w * 0.35), b.y + rand(-b.h * 0.35, b.h * 0.35), { life: 0.35, color: '#8ff0b5', r: 2, r1: 6 });
+      }
+    }
+  }
+  function setRallyPoint(b, x, y) {
+    if (!b || b.owner !== PLAYER || !(b.type === 'barracks' || b.type === 'factory')) return false;
+    const t = nearestWalkable(Math.floor(x / TILE), Math.floor(y / TILE), 8);
+    if (!t) { showToast('Cannot place a rally point there', 'warn', 1500); A.sfx('deny'); return false; }
+    b.rallyX = t.tx * TILE + TILE / 2; b.rallyY = t.ty * TILE + TILE / 2;
+    addEffect('spark', b.rallyX, b.rallyY, { life: 0.4, color: '#ffe2a1', r: 4, r1: 18 });
+    A.sfx('select');
+    showToast(`${b.def.name} rally point set`, '', 1500);
+    return true;
+  }
+  function sellSelectedBuilding() {
+    if (G.state !== 'playing' || G.paused) return;
+    const b = selectedOwnBuilding();
+    if (!b) { showToast('Select one of your buildings first', 'warn', 1500); A.sfx('deny'); return; }
+    if (b.type === 'hq') { showToast('The Command Post cannot be sold', 'warn', 1700); A.sfx('deny'); return; }
+    const refund = Math.floor((b.def.cost || 0) * 0.5);
+    removeBuildingSoft(b, refund);
+  }
+  function removeBuildingSoft(b, refund) {
+    if (!b || b.dead) return;
+    b.dead = true; b.hp = 0; b.repairing = false;
+    markBuildingTiles(b, false);
+    const i = G.buildings.indexOf(b); if (i >= 0) G.buildings.splice(i, 1);
+    if (G.selection.buildingId === b.id) G.selection.buildingId = null;
+    syncSelection();
+    G.credits += refund || 0;
+    addEffect('smoke', b.x, b.y - 8, { r: 36, life: 1.1, maxLife: 1.1, color: '#4b4a43', vx: 6, vy: -18 });
+    addEffect('smoke', b.x + 18, b.y + 8, { r: 28, life: 0.9, maxLife: 0.9, color: '#4b4a43', vx: -6, vy: -16 });
+    A.sfx('sell');
+    showToast(`${b.def.name} sold${refund ? ` — refund $${refund}` : ''}`, '', 1900);
+    pushComms(`${b.def.name} sold${refund ? ` (+$${refund})` : ''}`, 'info', { tag: 'FIELD', ms: 3400, sfx: false });
+    updateHud();
   }
 
   // -------------------------------------------------------------------------
@@ -991,9 +1145,10 @@
     if (!spot) spot = findFreeSpotNear(playerRally().x, playerRally().y, def.radius, 6, 14);
     if (!spot) spot = { x: producer.x, y: producer.y + producer.h * 0.6 };
     const u = spawnUnit(type, PLAYER, spot.x, spot.y, { angle: -Math.PI / 2 });
-    // Fresh units walk to the rally point at the front of the base so an army forms up instead of trickling in piecemeal.
-    const rally = playerRally();
-    const rx = rally.x + rand(-58, 58), ry = rally.y + rand(-22, 22);
+    // Fresh units walk to their producer's rally point (or the base-front default) so armies form up.
+    const custom = producer && producer.rallyX != null;
+    const rally = custom ? { x: producer.rallyX, y: producer.rallyY } : playerRally();
+    const rx = rally.x + (custom ? rand(-22, 22) : rand(-58, 58)), ry = rally.y + (custom ? rand(-16, 16) : rand(-22, 22));
     const dest = findFreeSpotNear(rx, ry, def.radius, 5, 8) || { x: rally.x, y: rally.y };
     u.order = { type: 'move', x: dest.x, y: dest.y };
     return u;
@@ -1053,12 +1208,14 @@
   function weaponSound(type) {
     if (type === 'rifle' || type === 'buggy') return 'rifle';
     if (type === 'rocket' || type === 'rocket_turret') return 'rocket';
+    if (type === 'incinerator') return 'flame';
     if (type === 'turret') return 'rifle';
+    if (type === 'arc') return 'thunder';
     return 'cannon';
   }
-  function fireProjectile(owner, x, y, target, damage, mult, speed, splash, sourceType) {
+  function fireProjectile(owner, x, y, target, damage, mult, speed, splash, sourceType, sourceEntity) {
     const tc = entityCenter(target);
-    G.projectiles.push({ kind: 'projectile', owner, x, y, sx: x, sy: y, target, tx: tc.x, ty: tc.y, damage, mult, speed: speed || 500, splash: splash || 0, sourceType, life: 0, dead: false });
+    G.projectiles.push({ kind: 'projectile', owner, x, y, sx: x, sy: y, target, tx: tc.x, ty: tc.y, damage, mult, speed: speed || 500, splash: splash || 0, sourceType, sourceEntity: sourceEntity || null, life: 0, dead: false, trailT: 0 });
     A.sfx(weaponSound(sourceType));
   }
   function fireUnitAt(u, target) {
@@ -1068,7 +1225,39 @@
     const tc = entityCenter(target);
     u.angle = Math.atan2(tc.y - u.y, tc.x - u.x);
     u.muzzle = 0.09;
-    fireProjectile(u.owner, u.x + Math.cos(u.angle) * 10, u.y + Math.sin(u.angle) * 10, target, def.damage, def.mult, def.projSpeed, def.splash || 0, u.type);
+    const muzzleX = u.x + Math.cos(u.angle) * 10, muzzleY = u.y + Math.sin(u.angle) * 10;
+    if (def.beam) {
+      dealDamage(target, unitDamage(u), u.owner, { mult: def.mult, attacker: u });
+      addEffect('beam', muzzleX, muzzleY, { x2: tc.x, y2: tc.y, width: 4.2, life: 0.24, maxLife: 0.24, color: u.owner === PLAYER ? '#a6efff' : '#ffab8c' });
+      addEffect('glow', tc.x, tc.y, { r: 30, life: 0.28, maxLife: 0.28, color: u.owner === PLAYER ? '#c8f6ff' : '#ffd0b5' });
+      addEffect('ring', tc.x, tc.y, { r: 8, r1: 34, life: 0.32, maxLife: 0.32, color: u.owner === PLAYER ? '#93e4ff' : '#ffb297' });
+      G.shake = Math.max(G.shake || 0, 1.5);
+      A.sfx('beam');
+      return;
+    }
+    fireProjectile(u.owner, muzzleX, muzzleY, target, unitDamage(u), def.mult, def.projSpeed, def.splash || 0, u.type, u);
+  }
+  function chainArcTargets(b, target, w) {
+    const used = new Set([target]);
+    const list = [target];
+    let last = target;
+    while (list.length < (w.chain || 1)) {
+      const lc = entityCenter(last);
+      let best = null, bestD = w.chainRange || 90;
+      for (const u of G.units) {
+        if (u.dead || u.owner === b.owner || used.has(u)) continue;
+        const d = dist(lc.x, lc.y, u.x, u.y) - u.radius;
+        if (d < bestD) { bestD = d; best = u; }
+      }
+      for (const ob of G.buildings) {
+        if (ob.dead || ob.owner === b.owner || used.has(ob)) continue;
+        const d = pointToRectDist(lc.x, lc.y, ob.rect);
+        if (d < bestD) { bestD = d; best = ob; }
+      }
+      if (!best) break;
+      list.push(best); used.add(best); last = best;
+    }
+    return list;
   }
   function fireBuildingAt(b, target) {
     const w = b.def.weapon;
@@ -1077,8 +1266,24 @@
     b.angle = Math.atan2(tc.y - b.y, tc.x - b.x);
     b.cd = w.cooldown * (powerStats(b.owner).low ? LOW_POWER_TURRET_MUL : 1);
     b.muzzle = 0.09;
-    fireProjectile(b.owner, b.x + Math.cos(b.angle) * (b.w * 0.32), b.y + Math.sin(b.angle) * (b.w * 0.32), target, w.damage, w.mult, w.projSpeed, 0, b.type);
+    if (w.chain) {
+      const targets = chainArcTargets(b, target, w);
+      let prev = { x: b.x + Math.cos(b.angle) * b.w * 0.3, y: b.y + Math.sin(b.angle) * b.w * 0.3 };
+      for (const t of targets) {
+        const c = entityCenter(t);
+        dealDamage(t, w.damage, b.owner, { mult: w.mult, attacker: b });
+        addEffect('lightning', prev.x, prev.y, { x2: c.x, y2: c.y, color: '#c4efff', width: 3, life: 0.24, maxLife: 0.24 });
+        addEffect('glow', c.x, c.y, { r: 24, life: 0.25, maxLife: 0.25, color: '#c4efff' });
+        prev = c;
+      }
+      G.shake = Math.max(G.shake || 0, 1.8);
+      A.sfx('thunder', { vol: 0.65 });
+      return;
+    }
+    fireProjectile(b.owner, prevx(b), prevy(b), target, w.damage, w.mult, w.projSpeed, 0, b.type, b);
   }
+  function prevx(b) { return b.x + Math.cos(b.angle) * (b.w * 0.32); }
+  function prevy(b) { return b.y + Math.sin(b.angle) * (b.w * 0.32); }
   function updateProjectiles(dt) {
     for (const p of G.projectiles) {
       if (p.dead) continue;
@@ -1093,11 +1298,11 @@
           const targets = [];
           for (const u of G.units) if (!u.dead && u.owner !== p.owner && dist(impactX, impactY, u.x, u.y) <= p.splash + u.radius) targets.push(u);
           for (const b of G.buildings) if (!b.dead && b.owner !== p.owner && pointToRectDist(impactX, impactY, b.rect) <= p.splash) targets.push(b);
-          for (const t of targets) dealDamage(t, p.damage, p.owner, { mult: p.mult });
+          for (const t of targets) dealDamage(t, p.damage, p.owner, { mult: p.mult, attacker: p.sourceEntity });
           addBoom(impactX, impactY, p.splash + 8, true);
         } else {
           if (targetIsAlive(p.target)) {
-            dealDamage(p.target, p.damage, p.owner, { mult: p.mult });
+            dealDamage(p.target, p.damage, p.owner, { mult: p.mult, attacker: p.sourceEntity });
             const c = entityCenter(p.target);
             addEffect('spark', (impactX + c.x) / 2, (impactY + c.y) / 2, { life: 0.16, color: p.owner === PLAYER ? '#bfe7ff' : '#ffb0a4', r: 2, r1: 7 });
             if (p.damage >= 25) A.sfx('boom', { vol: 0.35 });
@@ -1107,6 +1312,13 @@
         }
       } else {
         p.x += dx / d * step; p.y += dy / d * step;
+        if (p.sourceType === 'rocket' || p.sourceType === 'rocket_turret' || p.sourceType === 'siege') {
+          p.trailT += dt;
+          if (p.trailT > 0.045) {
+            p.trailT = 0;
+            addEffect('smoke', p.x - dx / d * 8, p.y - dy / d * 8, { r: p.sourceType === 'siege' ? 4 : 3, life: 0.35, maxLife: 0.35, color: '#59564d', vx: rand(-3, 3), vy: rand(-10, -2) });
+          }
+        }
       }
     }
     G.projectiles = G.projectiles.filter((p) => !p.dead);
@@ -1139,7 +1351,7 @@
     let wp = u.path[u.pathIndex];
     if (!isWalkable(Math.floor(wp.x / TILE), Math.floor(wp.y / TILE))) { u.needsRepath = true; return false; }
     const dx = wp.x - u.x, dy = wp.y - u.y, d = Math.hypot(dx, dy);
-    const step = u.def.speed * dt;
+    const step = u.def.speed * dt * ((u.rank || 0) >= 2 ? 1.1 : 1);
     if (d <= Math.max(step, 3)) {
       u.x = wp.x; u.y = wp.y; u.pathIndex++;
       if (u.pathIndex >= u.path.length) return true;
@@ -1364,6 +1576,135 @@
       spawnWave(w);
     }
   }
+  function queueReinforcements() {
+    G.reinforcementsQueue = (G.scene.reinforcements || []).map((r, i) => ({ at: r.at, units: r.units, index: i, done: false }));
+  }
+  function spawnReinforcements(r) {
+    if (!playerHq()) return;
+    const rally = playerRally();
+    let spawned = 0;
+    for (const [type, count] of Object.entries(r.units)) {
+      const def = UNITS[type]; if (!def) continue;
+      for (let i = 0; i < count; i++) {
+        const spot = findFreeSpotNear(rally.x + rand(-60, 60), rally.y + rand(-24, 24), def.radius, 6, 14);
+        if (!spot) continue;
+        const u = spawnUnit(type, PLAYER, spot.x, spot.y, { angle: -Math.PI / 2 });
+        const dest = findFreeSpotNear(rally.x + rand(-40, 40), rally.y + rand(-18, 18), def.radius, 5, 8) || { x: rally.x, y: rally.y };
+        u.order = { type: 'move', x: dest.x, y: dest.y };
+        spawned++;
+      }
+    }
+    if (spawned) {
+      showToast(`Reinforcements have arrived — ${spawned} unit${spawned > 1 ? 's' : ''}`, 'good', 2600);
+      pushComms('Reinforcements have arrived at the base front', 'good', { tag: 'HQ', ms: 4600 });
+      A.sfx('reinforce');
+    }
+  }
+  function updateReinforcements() {
+    for (const r of G.reinforcementsQueue || []) {
+      if (r.done || G.time < r.at) continue;
+      r.done = true;
+      spawnReinforcements(r);
+    }
+  }
+  function playerSuperweapon() {
+    return G.buildings.find((b) => b.owner === PLAYER && b.completed && !b.dead && b.def.superweapon && b.def.superweapon.kind === 'orbital' && b.chargeReady) || null;
+  }
+  function enemySuperweapon() {
+    return G.buildings.find((b) => b.owner === ENEMY && b.completed && !b.dead && b.def.superweapon && b.def.superweapon.kind === 'storm') || null;
+  }
+  function updateSuperweapons(dt) {
+    for (const b of G.buildings.slice()) {
+      const sw = b.def.superweapon;
+      if (!sw || b.dead || !b.completed) continue;
+      const low = powerStats(b.owner).low;
+      if (b.chargeReady) {
+        if (sw.kind === 'storm') {
+          if (b.strikeTimer > 0) {
+            b.strikeTimer -= dt;
+            if (b.strikeTimer <= 0) fireStormArray(b);
+          }
+        }
+        continue;
+      }
+      if (low) {
+        if (sw.kind === 'storm' && b.owner === ENEMY && b.charge > 0.05 && !b.lowWarned) {
+          b.lowWarned = true;
+          pushComms('Storm Array offline — power grid failing', 'good', { tag: 'INTEL', ms: 4400 });
+        }
+        continue;
+      }
+      b.lowWarned = false;
+      b.charge = Math.min(1, b.charge + dt / sw.charge);
+      if (sw.kind === 'storm' && b.owner === ENEMY) {
+        if (b.charge >= 0.5 && b.lastMilestone < 1) {
+          b.lastMilestone = 1;
+          pushComms(`Storm Array at 50% — ETA ${fmtDuration((1 - b.charge) * sw.charge)}`, 'warn', { tag: 'INTEL', ms: 4400, sfx: false });
+        }
+        if (b.charge >= 0.9 && b.lastMilestone < 2) {
+          b.lastMilestone = 2;
+          pushComms('Storm Array nearly ready — 10 seconds', 'alert', { tag: 'INTEL', ms: 4200 });
+        }
+      }
+      if (b.charge >= 1) {
+        b.charge = 1; b.chargeReady = true;
+        if (sw.kind === 'orbital') {
+          pushComms(`${sw.name} ready — press G or tap the ready prompt`, 'good', { tag: 'HQ', ms: 7000 });
+          A.sfx('superready');
+        } else if (sw.kind === 'storm') {
+          b.strikeTimer = 3.2;
+          pushComms('STORM ARRAY READY — lightning strike inbound!', 'alert', { tag: 'ALERT', ms: 5200 });
+          A.sfx('alarm');
+        }
+      }
+    }
+  }
+  function applySuperStrike(kind, source, x, y, sw) {
+    const owner = source.owner;
+    const targets = [];
+    for (const u of G.units) if (!u.dead && u.owner !== owner && dist(x, y, u.x, u.y) <= sw.radius + u.radius) targets.push(u);
+    for (const b of G.buildings) if (!b.dead && b.owner !== owner && pointToRectDist(x, y, b.rect) <= sw.radius) targets.push(b);
+    for (const t of targets) dealDamage(t, sw.damage, owner, { mult: sw.mult, attacker: source });
+    addDecal(x, y, sw.radius * 0.85);
+    if (kind === 'orbital') {
+      addEffect('superbeam', x, y, { life: 0.95, maxLife: 0.95, color: '#bdf4ff', r: sw.radius });
+      addEffect('ring', x, y, { r: 16, r1: sw.radius * 1.7, life: 0.8, maxLife: 0.8, color: '#d9f9ff' });
+      addEffect('ring', x, y, { r: 8, r1: sw.radius * 1.15, life: 1.15, maxLife: 1.15, color: '#8fd0ff' });
+      for (let i = 0; i < 10; i++) { const a = i * TAU / 10 + rand(-0.2, 0.2); addEffect('debris', x, y, { life: rand(0.5, 1.0), maxLife: 1.0, color: '#cdf6ff', vx: Math.cos(a) * rand(60, 190), vy: Math.sin(a) * rand(60, 190) - 40, r: rand(1.5, 3.2) }); }
+      G.screenFlash = 0.8; G.screenFlashColor = '#d7f7ff'; G.shake = 20;
+      A.sfx('orbital');
+      pushComms('Orbital Lance fired — direct hit!', 'good', { tag: 'HQ', ms: 4600, sfx: false });
+    } else {
+      for (let i = 0; i < 4; i++) {
+        const a = rand(0, TAU), rr = rand(0, sw.radius * 0.65);
+        const sx = x + Math.cos(a) * rr, sy = y + Math.sin(a) * rr;
+        addEffect('lightning', sx + rand(-80, 80), sy - 300, { x2: sx, y2: sy, color: '#ffe9b8', width: 4.4, life: 0.36 + i * 0.09, maxLife: 0.62 });
+        addBoom(sx, sy, rand(28, 50), i === 0);
+      }
+      addEffect('ring', x, y, { r: 12, r1: sw.radius * 1.45, life: 0.85, maxLife: 0.85, color: '#ffdca0' });
+      for (let i = 0; i < 9; i++) { const a = i * TAU / 9; addEffect('debris', x, y, { life: rand(0.4, 0.9), maxLife: 0.9, color: '#ffd08a', vx: Math.cos(a) * rand(50, 160), vy: Math.sin(a) * rand(50, 160) - 30, r: rand(1.2, 2.8) }); }
+      G.screenFlash = 0.6; G.screenFlashColor = '#fff1cb'; G.shake = 18;
+      A.sfx('thunder'); A.sfx('bigboom');
+      pushComms('Storm Array strike has hit the base!', 'alert', { tag: 'ALERT', ms: 5200 });
+    }
+    updateHud();
+  }
+  function fireStormArray(b) {
+    const sw = b.def.superweapon;
+    b.chargeReady = false; b.charge = 0; b.strikeTimer = 0; b.lastMilestone = 0; b.lowWarned = false;
+    const hq = playerHq();
+    const tx = hq ? hq.x + rand(-34, 34) : (BASE_ANCHOR.player.x + 6) * TILE;
+    const ty = hq ? hq.y + rand(-24, 24) : (BASE_ANCHOR.player.y + 8) * TILE;
+    applySuperStrike('storm', b, tx, ty, sw);
+  }
+  function firePlayerSuperweapon(b, x, y) {
+    if (!b || !b.chargeReady || b.dead) return false;
+    const sw = b.def.superweapon;
+    b.chargeReady = false; b.charge = 0; b.lastMilestone = 0; b.strikeTimer = 0;
+    G.superTargeting = null;
+    applySuperStrike('orbital', b, clamp(x, 8, WORLD_W - 8), clamp(y, 8, WORLD_H - 8), sw);
+    return true;
+  }
 
 
   // -------------------------------------------------------------------------
@@ -1467,6 +1808,25 @@
       const frac = clamp(b.hp / b.maxHp, 0, 1);
       ctx.fillStyle = frac > 0.6 ? '#77d9a4' : frac > 0.3 ? '#ffd27a' : '#ff7c70';
       fillRR(ctx, bx, by, bw * frac, 4, 1.5, ctx.fillStyle);
+    }
+    if (b.completed && b.def.superweapon) {
+      const sw = b.def.superweapon;
+      const bw2 = Math.min(w - 18, 88), bx2 = x + (w - bw2) / 2, by2 = y + h - 9;
+      const pulse = 0.5 + 0.5 * Math.sin(G.time * 4 + b.id);
+      if (b.chargeReady) {
+        ctx.save(); ctx.strokeStyle = b.owner === PLAYER ? `rgba(170,244,255,${0.5 + pulse * 0.4})` : `rgba(255,160,120,${0.5 + pulse * 0.4})`; ctx.lineWidth = 2.4;
+        ctx.setLineDash([7, 5]); ctx.lineDashOffset = -G.time * 14; ctx.strokeRect(x - 4, y - 4, w + 8, h + 8); ctx.restore();
+      }
+      ctx.fillStyle = 'rgba(4,9,11,0.82)'; fillRR(ctx, bx2 - 1, by2 - 1, bw2 + 2, 6, 2, 'rgba(4,9,11,0.82)');
+      const cfrac = b.chargeReady ? 1 : clamp(b.charge || 0, 0, 1);
+      ctx.fillStyle = b.chargeReady ? (b.owner === PLAYER ? '#bff6ff' : '#ffd4a8') : (b.owner === PLAYER ? '#63bfff' : '#ff8f6c');
+      fillRR(ctx, bx2, by2, bw2 * cfrac, 4, 1.5, ctx.fillStyle);
+    }
+    if (b.repairing) {
+      const pulse = 0.5 + 0.5 * Math.sin(G.time * 7);
+      ctx.save(); ctx.fillStyle = `rgba(143,240,181,${0.55 + pulse * 0.35})`;
+      for (const [px, py] of [[x + w - 15, y + 12], [x + w - 11, y + 22]]) { ctx.fillRect(px - 4, py - 1.4, 8, 2.8); ctx.fillRect(px - 1.4, py - 4, 2.8, 8); }
+      ctx.restore();
     }
     if (b.muzzle > 0) {
       ctx.save(); ctx.globalAlpha = 0.85; ctx.fillStyle = '#ffe7a4'; ctx.beginPath(); ctx.arc(x + w / 2 + Math.cos(b.angle) * w * 0.48, y + h / 2 + Math.sin(b.angle) * w * 0.48, 7, 0, TAU); ctx.fill(); ctx.restore();
@@ -1603,6 +1963,79 @@
         ctx.fillStyle = team.light; ctx.beginPath(); ctx.moveTo(cx, cy - 31); ctx.lineTo(cx + 6, cy - 23); ctx.lineTo(cx, cy - 15); ctx.lineTo(cx - 6, cy - 23); ctx.closePath(); ctx.fill();
         break;
       }
+      case 'arc': {
+        ctx.fillStyle = 'rgba(0,0,0,0.32)'; fillRR(ctx, x + 11, y + 13, w - 20, h - 20, 5, 'rgba(0,0,0,0.32)');
+        fillRR(ctx, x + 13, y + 13, w - 26, h - 26, 5, '#354347');
+        ctx.strokeStyle = 'rgba(255,255,255,0.14)'; ctx.lineWidth = 1.5; rr(ctx, x + 16, y + 16, w - 32, h - 32, 4); ctx.stroke();
+        const pulse = 0.5 + 0.5 * Math.sin(G.time * 5 + b.id);
+        // capacitor legs
+        ctx.strokeStyle = '#9aa7a3'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+        for (const [ox, oy] of [[-17, 17], [17, 17], [-17, -15], [17, -15]]) { ctx.beginPath(); ctx.moveTo(cx + ox, cy + oy); ctx.lineTo(cx + ox * 0.4, cy + oy * 0.35); ctx.stroke(); }
+        // glowing coil
+        ctx.save(); ctx.globalCompositeOperation = 'lighter';
+        const gr = ctx.createRadialGradient(cx, cy, 2, cx, cy, 34);
+        gr.addColorStop(0, hexOrRgba(accL, 0.85)); gr.addColorStop(0.45, hexOrRgba(acc, 0.4 + pulse * 0.25)); gr.addColorStop(1, hexOrRgba(acc, 0));
+        ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(cx, cy, 34, 0, TAU); ctx.fill();
+        ctx.strokeStyle = hexOrRgba(accL, 0.8); ctx.lineWidth = 2;
+        for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.arc(cx, cy, 11 + i * 8 + pulse * 3, 0, TAU); ctx.stroke(); }
+        ctx.restore();
+        ctx.fillStyle = '#283438'; ctx.beginPath(); ctx.arc(cx, cy, 15, 0, TAU); ctx.fill();
+        ctx.fillStyle = acc; ctx.beginPath(); ctx.arc(cx, cy, 8, 0, TAU); ctx.fill();
+        ctx.fillStyle = '#fff4d8'; ctx.beginPath(); ctx.arc(cx, cy, 3.5 + pulse * 1.2, 0, TAU); ctx.fill();
+        break;
+      }
+      case 'lance': {
+        fillRR(ctx, x + 10, y + 12, w - 20, h - 24, 6, '#303b40');
+        const charge = b.chargeReady ? 1 : clamp(b.charge || 0, 0, 1);
+        const pulse = 0.5 + 0.5 * Math.sin(G.time * (b.chargeReady ? 8 : 3) + b.id);
+        // launch gantry legs
+        ctx.strokeStyle = '#839391'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+        for (const [ox, oy] of [[-40, 36], [40, 36], [-40, -36], [40, -36]]) { ctx.beginPath(); ctx.moveTo(cx + ox, cy + oy); ctx.lineTo(cx + ox * 0.4, cy + oy * 0.35); ctx.stroke(); }
+        // rings
+        ctx.save(); ctx.globalCompositeOperation = 'lighter';
+        for (const rr0 of [55, 42, 29]) {
+          ctx.strokeStyle = hexOrRgba(b.chargeReady ? '#d6fbff' : '#7bd7ff', 0.18 + charge * 0.55 + pulse * 0.1); ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.arc(cx, cy - 2, rr0 * (0.86 + charge * 0.12), 0, TAU); ctx.stroke();
+        }
+        const gr = ctx.createRadialGradient(cx, cy - 4, 2, cx, cy - 4, 50);
+        gr.addColorStop(0, 'rgba(255,255,255,' + (0.35 + charge * 0.5) + ')'); gr.addColorStop(0.35, 'rgba(130,224,255,' + (0.15 + charge * 0.35) + ')'); gr.addColorStop(1, 'rgba(70,150,200,0)');
+        ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(cx, cy - 4, 50, 0, TAU); ctx.fill();
+        ctx.restore();
+        // emitter tower
+        ctx.fillStyle = '#243136'; ctx.beginPath(); ctx.arc(cx, cy - 4, 24, 0, TAU); ctx.fill();
+        ctx.strokeStyle = '#9fb4b8'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx, cy - 4, 19, 0, TAU); ctx.stroke();
+        ctx.fillStyle = b.chargeReady ? '#f2feff' : '#6cc6ee'; ctx.beginPath(); ctx.arc(cx, cy - 4, 9 + pulse * 1.6 + charge * 2, 0, TAU); ctx.fill();
+        // orbital barrel
+        ctx.strokeStyle = '#d3e1de'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(cx, cy - 10); ctx.lineTo(cx, cy - 42); ctx.stroke();
+        ctx.fillStyle = b.chargeReady ? '#fff9da' : '#9dd4e3'; ctx.beginPath(); ctx.moveTo(cx - 9, cy - 40); ctx.lineTo(cx, cy - 54); ctx.lineTo(cx + 9, cy - 40); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = acc; ctx.fillRect(x + 18, y + h - 24, 26, 4);
+        break;
+      }
+      case 'storm': {
+        fillRR(ctx, x + 10, y + 12, w - 20, h - 24, 6, '#332f33');
+        const charge = b.chargeReady ? 1 : clamp(b.charge || 0, 0, 1);
+        const pulse = 0.5 + 0.5 * Math.sin(G.time * (b.chargeReady ? 9 : 3.4) + b.id);
+        ctx.strokeStyle = '#8e7c70'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+        // tesla towers
+        for (const [ox, oy, hh] of [[-34, 24, 34], [34, 24, 34], [0, -22, 46]]) {
+          const bx = cx + ox, by = cy + oy;
+          ctx.beginPath(); ctx.moveTo(bx - 10, by); ctx.lineTo(bx - 3, by - hh); ctx.moveTo(bx + 10, by); ctx.lineTo(bx + 3, by - hh); ctx.stroke();
+          ctx.strokeStyle = '#c7b299'; ctx.lineWidth = 2;
+          for (let r = 0; r < 3; r++) { ctx.beginPath(); ctx.ellipse(bx, by - hh + 5 + r * 8, 9 - r * 2, 3, 0, 0, TAU); ctx.stroke(); }
+          ctx.fillStyle = acc; ctx.beginPath(); ctx.arc(bx, by - hh, 5 + pulse * 1.5, 0, TAU); ctx.fill();
+          ctx.strokeStyle = '#8e7c70'; ctx.lineWidth = 4;
+        }
+        ctx.save(); ctx.globalCompositeOperation = 'lighter';
+        const gr = ctx.createRadialGradient(cx, cy - 10, 2, cx, cy - 10, 60);
+        gr.addColorStop(0, `rgba(255,190,150,${0.25 + charge * 0.5 + pulse * 0.1})`); gr.addColorStop(0.5, `rgba(255,130,95,${0.08 + charge * 0.22})`); gr.addColorStop(1, 'rgba(255,100,70,0)');
+        ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(cx, cy - 10, 60, 0, TAU); ctx.fill();
+        ctx.strokeStyle = `rgba(255,210,170,${0.2 + charge * 0.5 + pulse * 0.2})`; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(cx, cy - 10, 30 + charge * 18, 0, TAU); ctx.stroke();
+        ctx.restore();
+        fillRR(ctx, x + 16, y + h - 28, w - 32, 12, 3, '#262d2f');
+        ctx.fillStyle = '#ffb08a'; for (let i = 0; i < 5; i++) ctx.fillRect(x + 24 + i * 20, y + h - 25, 7, 5);
+        break;
+      }
       case 'relay': {
         ctx.fillStyle = 'rgba(0,0,0,0.32)'; fillRR(ctx, x + 11, y + 13, w - 20, h - 20, 4, 'rgba(0,0,0,0.32)');
         fillRR(ctx, x + 14, y + 14, w - 28, h - 28, 5, '#3d4549');
@@ -1676,6 +2109,35 @@
       ctx.save(); ctx.rotate(-0.55); fillRR(ctx, 6, -7.5, 34, 15, 5, '#2d2e2c'); fillRR(ctx, 10, -4.5, 30, 9, 4, '#77705d'); ctx.fillStyle = '#201f1c'; ctx.fillRect(37, -5, 5, 10); ctx.restore();
       ctx.fillStyle = '#d6b27c'; ctx.beginPath(); ctx.arc(-5, 0, 4, 0, TAU); ctx.fill();
       if (u.muzzle > 0) { ctx.fillStyle = '#ffe0a0'; ctx.beginPath(); ctx.arc(27, -18, 8, 0, TAU); ctx.fill(); ctx.fillStyle = 'rgba(255,200,120,0.5)'; ctx.beginPath(); ctx.arc(31, -24, 5, 0, TAU); ctx.fill(); }
+    } else if (u.type === 'lancer') {
+      ctx.fillStyle = '#1b2427'; fillRR(ctx, -17, -12, 34, 6, 2, '#1b2427'); fillRR(ctx, -17, 6, 34, 6, 2, '#1b2427');
+      fillRR(ctx, -15, -8, 30, 16, 3, flash ? '#fff6dc' : '#59676a');
+      ctx.fillStyle = team.main; fillRR(ctx, -13, -3, 21, 6, 3, team.main);
+      ctx.fillStyle = '#1c282d'; ctx.beginPath(); ctx.arc(0, 0, 8.6, 0, TAU); ctx.fill();
+      const lg = ctx.createRadialGradient(0, 0, 1, 0, 0, 9.6); lg.addColorStop(0, '#e9fcff'); lg.addColorStop(0.55, team.main); lg.addColorStop(1, 'rgba(10,20,24,0)');
+      ctx.fillStyle = lg; ctx.beginPath(); ctx.arc(0, 0, 9.6, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#233237'; fillRR(ctx, 4, -7, 24, 5, 2, '#233237'); fillRR(ctx, 4, 2, 24, 5, 2, '#233237');
+      ctx.fillStyle = team.light; ctx.fillRect(22, -6.3, 6, 3.5); ctx.fillRect(22, 2.8, 6, 3.5);
+      if (u.muzzle > 0) { ctx.fillStyle = 'rgba(190,246,255,0.95)'; ctx.beginPath(); ctx.arc(29, 0, 5, 0, TAU); ctx.fill(); ctx.fillRect(29, -1.6, 9, 3.2); }
+    } else if (u.type === 'juggernaut') {
+      ctx.fillStyle = '#1a2123'; fillRR(ctx, -22, -16, 44, 8, 3, '#1a2123'); fillRR(ctx, -22, 8, 44, 8, 3, '#1a2123');
+      ctx.strokeStyle = 'rgba(160,165,155,0.28)'; ctx.lineWidth = 1.2; for (let i = -18; i < 20; i += 6) { ctx.beginPath(); ctx.moveTo(i, -16); ctx.lineTo(i, -8); ctx.moveTo(i, 8); ctx.lineTo(i, 16); ctx.stroke(); }
+      fillRR(ctx, -20, -11, 40, 22, 4, flash ? '#fff6dc' : '#554f4a');
+      fillRR(ctx, -18, -15, 13, 7, 2, '#706960'); fillRR(ctx, 5, -15, 13, 7, 2, '#706960'); fillRR(ctx, -18, 8, 13, 7, 2, '#706960'); fillRR(ctx, 5, 8, 13, 7, 2, '#706960');
+      ctx.fillStyle = team.main; ctx.fillRect(-16, -11, 32, 3);
+      ctx.fillStyle = '#332f2c'; ctx.beginPath(); ctx.arc(0, 0, 11.5, 0, TAU); ctx.fill();
+      ctx.strokeStyle = 'rgba(240,235,220,0.3)'; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.arc(0, 0, 8, 0, TAU); ctx.stroke();
+      ctx.fillStyle = '#22282b'; fillRR(ctx, 6, -7, 28, 5, 2, '#22282b'); fillRR(ctx, 6, 2, 28, 5, 2, '#22282b');
+      ctx.fillStyle = '#b9b5a7'; ctx.fillRect(31, -6.4, 5, 4); ctx.fillRect(31, 2.6, 5, 4);
+      ctx.fillStyle = team.light; ctx.fillRect(-2, -11, 4, 22);
+      if (u.muzzle > 0) { ctx.fillStyle = 'rgba(255,220,150,0.95)'; ctx.beginPath(); ctx.moveTo(35, -4); ctx.lineTo(50, -11); ctx.lineTo(44, 0); ctx.lineTo(50, 11); ctx.lineTo(35, 4); ctx.closePath(); ctx.fill(); }
+    } else if (u.type === 'incinerator') {
+      ctx.fillStyle = '#34383a'; fillRR(ctx, -7, -6, 13, 12, 4, '#34383a');
+      ctx.fillStyle = team.main; fillRR(ctx, -3, -5, 7, 10, 3, team.main);
+      ctx.fillStyle = '#d7cfbf'; ctx.beginPath(); ctx.arc(0, 0, 4.4, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#a85a3c'; fillRR(ctx, -11, -5, 5, 10, 2, '#a85a3c'); ctx.fillStyle = '#e0a36c'; ctx.fillRect(-10, -3, 3, 2); ctx.fillRect(-10, 1, 3, 2);
+      ctx.fillStyle = '#2a3134'; ctx.fillRect(2, -2, 15, 4); ctx.fillStyle = '#ffb066'; ctx.beginPath(); ctx.arc(18, 0, 2.6, 0, TAU); ctx.fill();
+      if (u.muzzle > 0) { ctx.fillStyle = 'rgba(255,170,90,0.9)'; ctx.beginPath(); ctx.moveTo(18, 0); ctx.lineTo(32, -7); ctx.lineTo(27, 0); ctx.lineTo(32, 7); ctx.closePath(); ctx.fill(); }
     } else if (u.type === 'harvester') {
       ctx.fillStyle = '#1c2426'; fillRR(ctx, -20, -15, 40, 7, 3, '#1c2426'); fillRR(ctx, -20, 8, 40, 7, 3, '#1c2426');
       fillRR(ctx, -20, -10, 40, 20, 4, flash ? '#fff6dc' : '#6f6a57');
@@ -1706,6 +2168,12 @@
       ctx.fillStyle = 'rgba(4,9,11,0.8)'; ctx.fillRect(bx - 1, by - 1, bw + 2, 5);
       ctx.fillStyle = '#ffc65d'; ctx.fillRect(bx, by, bw * clamp((u.cargo || 0) / (u.maxCargo || 250), 0, 1), 3);
     }
+    if ((u.rank || 0) > 0) {
+      const bx = x, by = y - u.radius - ((u.hp < u.maxHp || u.selected) ? 20 : 14);
+      ctx.save(); ctx.strokeStyle = '#ffda8f'; ctx.lineWidth = 2.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      for (let i = 0; i < u.rank; i++) { const yy = by - i * 4.4; ctx.beginPath(); ctx.moveTo(bx - 5, yy + 2); ctx.lineTo(bx, yy - 2); ctx.lineTo(bx + 5, yy + 2); ctx.stroke(); }
+      ctx.restore();
+    }
     ctx.restore();
   }
 
@@ -1732,19 +2200,43 @@
       const dx = p.tx - p.x, dy = p.ty - p.y, d = Math.hypot(dx, dy);
       if (d < 0.01) continue;
       const ang = Math.atan2(dy, dx);
-      const len = p.sourceType === 'siege' ? 9 : p.sourceType === 'rocket' || p.sourceType === 'rocket_turret' ? 13 : p.sourceType === 'tank' ? 11 : 7;
+      const flame = p.sourceType === 'incinerator';
+      const len = p.sourceType === 'siege' ? 9 : p.sourceType === 'rocket' || p.sourceType === 'rocket_turret' ? 13 : p.sourceType === 'tank' ? 11 : flame ? 11 : 7;
       ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(ang);
-      ctx.strokeStyle = p.owner === PLAYER ? 'rgba(190,235,255,0.75)' : 'rgba(255,180,160,0.8)';
-      ctx.lineWidth = p.sourceType === 'siege' ? 4 : 2.2; ctx.lineCap = 'round';
+      if (flame) { ctx.globalCompositeOperation = 'lighter'; }
+      ctx.strokeStyle = flame ? 'rgba(255,150,70,0.72)' : p.owner === PLAYER ? 'rgba(190,235,255,0.75)' : 'rgba(255,180,160,0.8)';
+      ctx.lineWidth = p.sourceType === 'siege' ? 4 : flame ? 3.4 : 2.2; ctx.lineCap = 'round';
       ctx.beginPath(); ctx.moveTo(-len, 0); ctx.lineTo(0, 0); ctx.stroke();
-      ctx.fillStyle = p.sourceType === 'siege' || p.sourceType === 'rocket' || p.sourceType === 'rocket_turret' ? '#ffcf88' : '#fff1cc';
-      ctx.beginPath(); ctx.arc(0, 0, p.sourceType === 'siege' ? 4 : 2, 0, TAU); ctx.fill();
+      ctx.fillStyle = flame ? '#ffd08a' : p.sourceType === 'siege' || p.sourceType === 'rocket' || p.sourceType === 'rocket_turret' ? '#ffcf88' : '#fff1cc';
+      ctx.beginPath(); ctx.arc(0, 0, p.sourceType === 'siege' ? 4 : flame ? 3 : 2, 0, TAU); ctx.fill();
       ctx.restore();
     }
   }
   function updateEffects(dt) {
-    for (const e of G.effects) { e.life -= dt; if (e.type === 'float') e.y += e.vy * dt; }
+    for (const e of G.effects) {
+      e.life -= dt;
+      if (e.type === 'float') e.y += e.vy * dt;
+      else if (e.type === 'smoke') { e.x += e.vx * dt; e.y += e.vy * dt; e.vx *= (1 - dt * 0.8); }
+      else if (e.type === 'debris') { e.x += e.vx * dt; e.y += e.vy * dt; e.vy += 240 * dt; }
+    }
     if (G.effects.some((e) => e.life <= 0)) G.effects = G.effects.filter((e) => e.life > 0);
+    for (const d of G.decals || []) d.life -= dt;
+    if (G.decals && G.decals.some((d) => d.life <= 0)) G.decals = G.decals.filter((d) => d.life > 0);
+    if (G.shake > 0) G.shake = Math.max(0, G.shake - dt * 26);
+    if (G.screenFlash > 0) G.screenFlash = Math.max(0, G.screenFlash - dt * 1.9);
+  }
+  function lightningPath(x1, y1, x2, y2, seed, life) {
+    const pts = [[x1, y1]];
+    const segs = 7;
+    const dx = x2 - x1, dy = y2 - y1;
+    for (let i = 1; i < segs; i++) {
+      const t = i / segs;
+      const side = (i % 2 ? 1 : -1) * (12 + ((Math.sin(seed * 991 + i * 77 + life * 140) + 1) * 0.5) * 16);
+      const len = Math.hypot(dx, dy) || 1;
+      pts.push([x1 + dx * t + (-dy / len) * side, y1 + dy * t + (dx / len) * side]);
+    }
+    pts.push([x2, y2]);
+    return pts;
   }
   function drawEffects() {
     for (const e of G.effects) {
@@ -1753,20 +2245,120 @@
       ctx.save();
       if (e.type === 'boom') {
         const rad = lerp(e.r, e.r1, Math.sqrt(prog));
-        ctx.globalAlpha = alpha * 0.85;
-        ctx.strokeStyle = e.color; ctx.lineWidth = 3 - prog * 2;
+        ctx.globalAlpha = alpha * 0.9;
+        ctx.strokeStyle = e.color; ctx.lineWidth = 3.4 - prog * 2.4;
         ctx.beginPath(); ctx.arc(e.x, e.y, rad, 0, TAU); ctx.stroke();
-        ctx.globalAlpha = alpha * 0.28; ctx.fillStyle = e.color; ctx.beginPath(); ctx.arc(e.x, e.y, rad * 0.72, 0, TAU); ctx.fill();
-        if (prog < 0.5) { ctx.globalAlpha = alpha * 0.7; ctx.fillStyle = '#fff4d4'; ctx.beginPath(); ctx.arc(e.x, e.y, rad * 0.28, 0, TAU); ctx.fill(); }
+        ctx.globalAlpha = alpha * 0.3; ctx.fillStyle = e.color; ctx.beginPath(); ctx.arc(e.x, e.y, rad * 0.74, 0, TAU); ctx.fill();
+        if (prog < 0.52) { ctx.globalAlpha = alpha * 0.85; ctx.fillStyle = '#fff4d4'; ctx.beginPath(); ctx.arc(e.x, e.y, rad * 0.3, 0, TAU); ctx.fill(); }
       } else if (e.type === 'spark') {
         ctx.globalAlpha = alpha; ctx.strokeStyle = e.color; ctx.lineWidth = 1.8;
         ctx.beginPath(); ctx.arc(e.x, e.y, lerp(e.r, e.r1, prog), 0, TAU); ctx.stroke();
       } else if (e.type === 'float') {
         ctx.globalAlpha = Math.min(1, alpha * 1.3); ctx.font = FONT.mono(10, 800); ctx.textAlign = 'center';
         ctx.fillStyle = 'rgba(0,0,0,0.65)'; ctx.fillText(e.text, e.x + 1, e.y + 1); ctx.fillStyle = e.color; ctx.fillText(e.text, e.x, e.y);
+      } else if (e.type === 'glow') {
+        ctx.globalCompositeOperation = 'lighter';
+        const rad = e.r * (0.7 + prog * 0.5);
+        const gr = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, Math.max(4, rad));
+        gr.addColorStop(0, hexOrRgba(e.color, alpha * 0.75)); gr.addColorStop(0.5, hexOrRgba(e.color, alpha * 0.28)); gr.addColorStop(1, hexOrRgba(e.color, 0));
+        ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(e.x, e.y, Math.max(4, rad), 0, TAU); ctx.fill();
+      } else if (e.type === 'ring') {
+        ctx.globalAlpha = alpha * 0.85; ctx.strokeStyle = e.color; ctx.lineWidth = Math.max(1, 5 - prog * 4);
+        ctx.beginPath(); ctx.arc(e.x, e.y, lerp(e.r, e.r1, Math.sqrt(prog)), 0, TAU); ctx.stroke();
+      } else if (e.type === 'smoke') {
+        const rad = e.r * (0.55 + prog * 0.9);
+        ctx.globalAlpha = alpha * 0.34; ctx.fillStyle = e.color;
+        ctx.beginPath(); ctx.arc(e.x, e.y, Math.max(1, rad), 0, TAU); ctx.fill();
+        ctx.globalAlpha = alpha * 0.18; ctx.fillStyle = '#a7a397';
+        ctx.beginPath(); ctx.arc(e.x - rad * 0.25, e.y - rad * 0.3, Math.max(1, rad * 0.55), 0, TAU); ctx.fill();
+      } else if (e.type === 'debris') {
+        ctx.globalAlpha = alpha; ctx.fillStyle = e.color;
+        ctx.translate(e.x, e.y); ctx.rotate(prog * 9 + e.seed * 4);
+        ctx.fillRect(-e.r, -e.r * 0.45, e.r * 2, e.r * 0.9);
+      } else if (e.type === 'rank') {
+        ctx.globalAlpha = alpha * 0.9; ctx.strokeStyle = e.color; ctx.lineWidth = 2;
+        const rad = 12 + prog * 26;
+        ctx.beginPath(); ctx.arc(e.x, e.y, rad, 0, TAU); ctx.stroke();
+        ctx.fillStyle = '#fff3cf'; ctx.beginPath();
+        for (let k = 0; k < 10; k++) { const a = -Math.PI / 2 + k * TAU / 10; const rr = k % 2 ? 4 : 9; ctx.lineTo(e.x + Math.cos(a) * rr, e.y - 6 + Math.sin(a) * rr); }
+        ctx.closePath(); ctx.fill();
+      } else if (e.type === 'beam') {
+        ctx.globalCompositeOperation = 'lighter';
+        const flick = 0.8 + 0.2 * Math.sin(e.seed * 50 + e.life * 80);
+        ctx.globalAlpha = alpha * 0.28; ctx.strokeStyle = e.color; ctx.lineWidth = e.width * 4.2 * flick; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(e.x, e.y); ctx.lineTo(e.x2, e.y2); ctx.stroke();
+        ctx.globalAlpha = alpha * 0.8; ctx.strokeStyle = e.color; ctx.lineWidth = e.width * 1.5; ctx.beginPath(); ctx.moveTo(e.x, e.y); ctx.lineTo(e.x2, e.y2); ctx.stroke();
+        ctx.globalAlpha = alpha; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(1, e.width * 0.55); ctx.beginPath(); ctx.moveTo(e.x, e.y); ctx.lineTo(e.x2, e.y2); ctx.stroke();
+      } else if (e.type === 'lightning') {
+        ctx.globalCompositeOperation = 'lighter';
+        const pts = lightningPath(e.x, e.y, e.x2, e.y2, e.seed, e.life);
+        ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+        for (const [lw, col, al] of [[(e.width || 2.6) * 4.5, e.color, 0.24], [(e.width || 2.6) * 2, e.color, 0.7], [Math.max(1, (e.width || 2.6) * 0.6), '#ffffff', 0.95]]) {
+          ctx.globalAlpha = alpha * al; ctx.strokeStyle = col; ctx.lineWidth = lw;
+          ctx.beginPath(); pts.forEach((pt, i) => i ? ctx.lineTo(pt[0], pt[1]) : ctx.moveTo(pt[0], pt[1])); ctx.stroke();
+        }
+      } else if (e.type === 'superbeam') {
+        ctx.globalCompositeOperation = 'lighter';
+        const bw = lerp(26, 105, Math.sin(Math.min(1, prog * 1.6) * Math.PI) * 0.8 + 0.2);
+        const topY = e.y - 760;
+        const gr = ctx.createLinearGradient(e.x, topY, e.x, e.y);
+        gr.addColorStop(0, hexOrRgba(e.color, 0)); gr.addColorStop(0.55, hexOrRgba(e.color, alpha * 0.5)); gr.addColorStop(1, 'rgba(255,255,255,' + (alpha * 0.95) + ')');
+        ctx.fillStyle = gr; ctx.fillRect(e.x - bw / 2, topY, bw, 760);
+        ctx.globalAlpha = alpha * 0.9; ctx.fillStyle = '#ffffff'; ctx.fillRect(e.x - bw * 0.14, topY, bw * 0.28, 760);
+        const tg = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, e.r * 1.1);
+        tg.addColorStop(0, 'rgba(255,255,255,' + (alpha * 0.95) + ')'); tg.addColorStop(0.35, hexOrRgba(e.color, alpha * 0.6)); tg.addColorStop(1, hexOrRgba(e.color, 0));
+        ctx.fillStyle = tg; ctx.beginPath(); ctx.arc(e.x, e.y, e.r * 1.1, 0, TAU); ctx.fill();
+        ctx.strokeStyle = '#ffffff'; ctx.globalAlpha = alpha * 0.85; ctx.lineWidth = 2.5;
+        for (let i = 0; i < 12; i++) { const a = i * TAU / 12 + e.seed * 3 + prog * 0.7; ctx.beginPath(); ctx.moveTo(e.x + Math.cos(a) * 22, e.y + Math.sin(a) * 22); ctx.lineTo(e.x + Math.cos(a) * e.r * (0.8 + 0.3 * Math.sin(prog * 7 + i)), e.y + Math.sin(a) * e.r * (0.8 + 0.3 * Math.sin(prog * 7 + i))); ctx.stroke(); }
       }
       ctx.restore();
     }
+  }
+  function hexOrRgba(col, a) {
+    if (!col) return `rgba(255,255,255,${a})`;
+    if (col[0] === '#') return rgba(col, a);
+    return col;
+  }
+  function drawDecals() {
+    if (!G.decals || !G.decals.length) return;
+    for (const d of G.decals) {
+      const a = clamp(d.life / d.maxLife, 0, 1);
+      ctx.save();
+      const gr = ctx.createRadialGradient(d.x, d.y, 0, d.x, d.y, d.r);
+      gr.addColorStop(0, `rgba(16,12,9,${0.42 * a})`); gr.addColorStop(0.6, `rgba(16,12,9,${0.22 * a})`); gr.addColorStop(1, 'rgba(16,12,9,0)');
+      ctx.fillStyle = gr; ctx.beginPath(); ctx.ellipse(d.x, d.y, d.r, d.r * 0.76, d.seed * 3, 0, TAU); ctx.fill();
+      ctx.restore();
+    }
+  }
+  function drawRallyMarkers() {
+    if (!G.selection.buildingId) return;
+    const b = G.buildings.find((x) => x.id === G.selection.buildingId && x.owner === PLAYER && (x.type === 'barracks' || x.type === 'factory'));
+    if (!b) return;
+    const rx = b.rallyX != null ? b.rallyX : playerRally().x;
+    const ry = b.rallyY != null ? b.rallyY : playerRally().y;
+    const pulse = 0.6 + 0.4 * Math.sin(G.time * 5);
+    ctx.save();
+    ctx.strokeStyle = `rgba(255,226,161,${0.35 + pulse * 0.35})`; ctx.lineWidth = 1.6; ctx.setLineDash([5, 5]);
+    ctx.beginPath(); ctx.arc(rx, ry, 17 + pulse * 3, 0, TAU); ctx.stroke(); ctx.setLineDash([]);
+    ctx.strokeStyle = '#f6e4b8'; ctx.lineWidth = 2.4; ctx.beginPath(); ctx.moveTo(rx - 7, ry + 15); ctx.lineTo(rx - 7, ry - 20); ctx.stroke();
+    ctx.fillStyle = '#ff856c'; ctx.beginPath(); ctx.moveTo(rx - 7, ry - 20); ctx.lineTo(rx + 13, ry - 14); ctx.lineTo(rx - 7, ry - 7); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(8,14,16,0.78)'; fillRR(ctx, rx - 30, ry - 42, 60, 16, 4, 'rgba(8,14,16,0.78)');
+    ctx.fillStyle = '#ffe9bd'; ctx.font = FONT.mono(7.4, 800); ctx.textAlign = 'center'; ctx.fillText('RALLY', rx, ry - 31);
+    ctx.restore();
+  }
+  function drawSuperCursor() {
+    if (!G.superTargeting) return;
+    const hx = G.hover && G.hover.active ? G.hover.x : null, hy = G.hover ? G.hover.y : null;
+    if (hx == null) return;
+    ctx.save(); ctx.translate(hx, hy);
+    const t = G.time * 3;
+    ctx.strokeStyle = 'rgba(170,240,255,0.9)'; ctx.lineWidth = 1.8;
+    ctx.beginPath(); ctx.arc(0, 0, 38, 0, TAU); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,226,170,0.9)'; ctx.setLineDash([8, 6]); ctx.beginPath(); ctx.arc(0, 0, 55, t, t + TAU); ctx.stroke(); ctx.setLineDash([]);
+    ctx.beginPath(); ctx.moveTo(-70, 0); ctx.lineTo(-46, 0); ctx.moveTo(46, 0); ctx.lineTo(70, 0); ctx.moveTo(0, -70); ctx.lineTo(0, -46); ctx.moveTo(0, 46); ctx.lineTo(0, 70); ctx.stroke();
+    ctx.fillStyle = 'rgba(8,14,16,0.78)'; fillRR(ctx, -58, 74, 116, 18, 4, 'rgba(8,14,16,0.78)');
+    ctx.fillStyle = '#c8f6ff'; ctx.font = FONT.mono(7.2, 800); ctx.textAlign = 'center'; ctx.fillText('ORBITAL TARGET', 0, 86);
+    ctx.restore();
   }
   function drawGhost() {
     if (!G.placing || !G.hover.active || G.hover.type !== 'mouse') return;
@@ -1808,14 +2400,18 @@
       return;
     }
     const camX = Math.round(G.camera.x), camY = Math.round(G.camera.y);
+    const shake = G.shake || 0;
+    const shx = shake > 0 ? rand(-shake, shake) : 0, shy = shake > 0 ? rand(-shake, shake) : 0;
     ctx.save();
     ctx.fillStyle = '#0d1416'; ctx.fillRect(0, 0, VIEW_W, VIEW_H);
-    ctx.translate(-camX, -camY);
+    ctx.translate(-camX + shx, -camY + shy);
     ctx.drawImage(MAP.terrain, 0, 0);
+    drawDecals();
     drawOre();
     const visibleBuildings = G.buildings.filter((b) => !b.dead && b.left + b.w > camX - 40 && b.left < camX + VIEW_W + 40 && b.top + b.h > camY - 40 && b.top < camY + VIEW_H + 40);
     visibleBuildings.sort((a, b) => a.y - b.y);
     for (const b of visibleBuildings) drawBuilding(b);
+    drawRallyMarkers();
     drawObjectiveMarkers();
     const visibleUnits = G.units.filter((u) => !u.dead && u.x > camX - 50 && u.x < camX + VIEW_W + 50 && u.y > camY - 50 && u.y < camY + VIEW_H + 50);
     visibleUnits.sort((a, b) => a.y - b.y);
@@ -1825,6 +2421,7 @@
     drawGhost();
     drawDragBox();
     drawAttackCursor();
+    drawSuperCursor();
     ctx.restore();
     // atmosphere
     const th = G.scene.theme;
@@ -1834,6 +2431,9 @@
     vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.38)'); ctx.fillStyle = vg; ctx.fillRect(0, 0, VIEW_W, VIEW_H);
     ctx.restore();
     drawWeather();
+    if (G.screenFlash > 0.01) {
+      ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = hexOrRgba(G.screenFlashColor, Math.min(0.8, G.screenFlash * 0.8)); ctx.fillRect(0, 0, VIEW_W, VIEW_H); ctx.restore();
+    }
     if (G.state === 'title') {
       ctx.save(); const g = ctx.createLinearGradient(0, 0, 0, VIEW_H); g.addColorStop(0, 'rgba(4,9,11,0.48)'); g.addColorStop(0.5, 'rgba(4,9,11,0.16)'); g.addColorStop(1, 'rgba(4,9,11,0.62)'); ctx.fillStyle = g; ctx.fillRect(0, 0, VIEW_W, VIEW_H); ctx.restore();
     }
@@ -2012,7 +2612,7 @@
     G.sceneIndex = index;
     G.scene = SCENES[index];
     G.credits = G.scene.startCredits;
-    G.tab = G.scene.startTab || 'structures';
+    G.tab = G.scene.startTab || 'base';
     G.time = 0;
     MAP = makeMap(G.scene);
     G.ore = G.scene.ore.map(([tx, ty, amount]) => {
@@ -2033,6 +2633,9 @@
     spawnPlayerArmy();
     spawnEnemyGuards();
     queueEnemyWaves();
+    queueReinforcements();
+    G.lowPowerPrev = powerStats(PLAYER).low;
+    clearComms();
     initWeather(G.scene);
     const hq = playerHq();
     const anchor = BASE_ANCHOR[PLAYER];
@@ -2057,6 +2660,7 @@
   function startMission(index) {
     if (!SCENES[index] || !unlockedScene(index)) { showToast('Clear the previous front to unlock this one.', 'warn'); return; }
     A.ensure();
+    A.startMusic();
     closeMissionDialogForStart();
     initWorld(index);
     G.state = 'playing';
@@ -2072,6 +2676,7 @@
     updateUiMode();
     updateHud(true);
     showToast(`OP ${String(SCENES[index].n).padStart(2, '0')} · ${SCENES[index].objective.toUpperCase()}`, '', 3600);
+    pushComms(`${SCENES[index].name} — ${SCENES[index].objective}. ${SCENES[index].difficulty} front.`, 'info', { tag: 'HQ', ms: 6200, sfx: false });
     canvas.focus({ preventScroll: true });
     A.sfx('select');
   }
@@ -2170,8 +2775,43 @@
     document.body.classList.toggle('paused', !!(G.state === 'playing' && G.paused));
     const pauseBtn = document.querySelector('[data-action="pause"]');
     if (pauseBtn) { pauseBtn.textContent = G.paused ? 'Resume' : 'Pause'; pauseBtn.setAttribute('aria-pressed', G.paused ? 'true' : 'false'); }
+    if (!inGame) document.body.classList.remove('building-selected');
     updateSpeedButtons();
     updateTitlePrompt();
+    updateSuperPrompt();
+  }
+  function updateSuperPrompt() {
+    const el = $id('superPrompt');
+    if (!el) return;
+    if (!G || G.state !== 'playing' || G.paused || anyDialogOpen()) { el.hidden = true; if (G) G.superTargeting = null; return; }
+    if (G.superTargeting) {
+      const sb = G.buildings.find((b) => b.id === G.superTargeting && !b.dead && b.chargeReady && b.owner === PLAYER);
+      if (!sb) G.superTargeting = null;
+    }
+    const b = playerSuperweapon();
+    if (!b) { el.hidden = true; return; }
+    el.hidden = false;
+    const armed = G.superTargeting === b.id;
+    el.classList.toggle('armed', armed);
+    el.classList.toggle('pulse', !armed);
+    const kicker = el.querySelector('.sp-kicker');
+    if (kicker) kicker.textContent = armed ? 'TARGETING · G / ESC / RIGHT-CLICK CANCELS' : 'SUPERWEAPON READY';
+    const txt = $id('superPromptText');
+    if (txt) txt.textContent = armed ? 'ORBITAL LANCE — TAP / CLICK TARGET' : 'ORBITAL LANCE — TAP / CLICK TO TARGET';
+  }
+  function armSuperweapon(force) {
+    if (!G || G.state !== 'playing' || G.paused || anyDialogOpen()) return;
+    const b = playerSuperweapon();
+    if (!b) { if (!force) showToast('No superweapon ready — build and charge an Orbital Lance', 'warn', 1900); return; }
+    const armed = G.superTargeting === b.id;
+    if (armed || force === false) {
+      G.superTargeting = null; updateSuperPrompt();
+      if (armed) { showToast('Targeting cancelled', '', 1200); A.sfx('click'); }
+      return;
+    }
+    G.superTargeting = b.id; G.placing = null; G.attackMoveMode = false;
+    updateItemStates(); updateCmdButtons(); updateSuperPrompt(); A.sfx('click');
+    showToast('Orbital Lance armed — choose a target. Right-click or Esc cancels.', '', 2700);
   }
 
 
@@ -2305,6 +2945,9 @@
   function updateCmdButtons() {
     const btn = document.querySelector('[data-cmd="attackmove"]');
     if (btn) btn.setAttribute('aria-pressed', G.attackMoveMode ? 'true' : 'false');
+    const rep = document.querySelector('[data-cmd="repair"]');
+    const ob = selectedOwnBuilding();
+    if (rep) rep.setAttribute('aria-pressed', ob && ob.repairing ? 'true' : 'false');
   }
 
   let itemButtons = [];
@@ -2321,13 +2964,18 @@
     rebuildItemGrid();
     updateCmdButtons();
   }
+  function tabDefs(tab) {
+    if (tab === 'base' || tab === 'defense') {
+      const g = BUILD_GROUPS.find((x) => x.id === tab);
+      return g ? g.items.map((type) => ({ kind: 'structure', type, def: BUILDINGS[type] })) : [];
+    }
+    const g = UNIT_GROUPS.find((x) => x.id === tab);
+    return g ? g.items.map((type) => ({ kind: 'unit', type, def: UNITS[type] })) : [];
+  }
   function rebuildItemGrid() {
     const grid = $id('itemGrid');
     if (!grid || !G.scene) return;
-    let items;
-    if (G.tab === 'structures') items = BUILD_ORDER.map((type) => ({ kind: 'structure', type, def: BUILDINGS[type] }));
-    else if (G.tab === 'infantry') items = UNIT_GROUPS.find((g) => g.id === 'infantry').items.map((type) => ({ kind: 'unit', type, def: UNITS[type] }));
-    else items = UNIT_GROUPS.find((g) => g.id === 'vehicles').items.map((type) => ({ kind: 'unit', type, def: UNITS[type] }));
+    const items = tabDefs(G.tab);
     grid.innerHTML = items.map((it, i) => {
       const def = it.def;
       let role;
@@ -2336,11 +2984,12 @@
         else if (def.power < 0) role = `PWR ${def.power}`;
         else role = 'COMMAND';
         if (def.defense) role = 'DEFENCE';
+        if (def.superweapon) role = 'SUPERWEAPON';
       } else role = def.role.toUpperCase();
       return `<button type="button" class="item-btn" data-kind="${it.kind}" data-type="${it.type}" title="${def.desc.replace(/"/g, '&quot;')}" aria-label="${def.name} — $${def.cost} — ${def.desc.replace(/"/g, '&quot;')}">
         <span class="item-top"><span class="item-icon">${def.icon}</span><span class="item-name">${def.name}</span></span>
         <span class="item-meta"><span class="item-cost">${def.cost ? '$' + def.cost : 'FREE'}</span><span class="item-role">${role}</span></span>
-        <span class="item-lock"></span><span class="item-progress"></span><span class="item-queue" style="display:none"></span><span class="item-hotkey">${i + 1}</span>
+        <span class="item-lock"></span><span class="item-progress"></span><span class="item-queue" style="display:none"></span><span class="item-hotkey">${BUILD_KEYS[i] || ''}</span>
       </button>`;
     }).join('');
     itemButtons = Array.from(grid.querySelectorAll('.item-btn')).map((el) => ({
@@ -2351,10 +3000,11 @@
     updateItemStates();
   }
   function setTab(tab) {
-    if (!['structures', 'infantry', 'vehicles'].includes(tab)) return;
+    if (!BUILD_GROUPS.some((g) => g.id === tab) && !UNIT_GROUPS.some((g) => g.id === tab)) return;
     G.tab = tab;
     updateTabs();
     rebuildItemGrid();
+    A.sfx('click');
   }
   function updateItemStates() {
     if (!G || !G.scene) return;
@@ -2407,7 +3057,13 @@
     if (!G || !G.scene) return;
     const scene = G.scene;
     const kicker = $id('hudScene'), objective = $id('hudObjective');
-    if (kicker) kicker.textContent = `OP ${String(scene.n).padStart(2, '0')} · ${scene.name.toUpperCase()} · ${fmtTime(G.time)}`;
+    let kick = `OP ${String(scene.n).padStart(2, '0')} · ${scene.name.toUpperCase()} · ${fmtTime(G.time)}`;
+    const stormB = enemySuperweapon();
+    if (stormB) {
+      if (stormB.chargeReady) kick += ' · STORM IMPACT';
+      else if (stormB.charge > 0.02) kick += ` · STORM ${fmtDuration((1 - stormB.charge) * stormB.def.superweapon.charge)}`;
+    }
+    if (kicker) kicker.textContent = kick;
     if (objective) {
       if (scene.objectiveType === 'relays') {
         const total = (scene.relayPositions || []).length;
@@ -2424,8 +3080,11 @@
     updateSpeedButtons();
     const pauseBtn = document.querySelector('[data-action="pause"]');
     if (pauseBtn) { pauseBtn.textContent = G.paused ? 'Resume' : 'Pause'; pauseBtn.setAttribute('aria-pressed', G.paused ? 'true' : 'false'); }
-    updateCmdButtons();
     pruneSelection();
+    const ownB = selectedOwnBuilding();
+    document.body.classList.toggle('building-selected', !!ownB);
+    updateCmdButtons();
+    updateSuperPrompt();
     const selTitle = $id('selTitle'), selDetail = $id('selDetail');
     if (selTitle && selDetail) {
       if (G.placing) {
@@ -2436,7 +3095,15 @@
         const b = G.buildings.find((x) => x.id === G.selection.buildingId && !x.dead);
         if (b) {
           selTitle.textContent = `${b.def.name}${b.owner === ENEMY ? ' (Crimson)' : ''}`;
-          selDetail.textContent = b.completed ? `${Math.ceil(b.hp)}/${b.maxHp} HP · ${b.owner === PLAYER ? 'operational' : 'hostile'}` : `Building · ${Math.max(0, Math.ceil((1 - b.buildLeft / Math.max(0.01, b.def.time)) * 100))}% · ${Math.ceil(b.hp)} HP`;
+          if (!b.completed) selDetail.textContent = `Building · ${Math.max(0, Math.ceil((1 - b.buildLeft / Math.max(0.01, b.def.time)) * 100))}% · ${Math.ceil(b.hp)} HP`;
+          else if (b.owner === PLAYER) {
+            const parts = [`${Math.ceil(b.hp)}/${b.maxHp} HP`];
+            if (b.repairing) parts.push('REPAIRING');
+            if (b.def.superweapon) parts.push(b.chargeReady ? 'READY — fire with G' : `charging ${Math.floor(b.charge * 100)}%`);
+            if (b.type === 'barracks' || b.type === 'factory') parts.push(COARSE ? 'tap ground to set rally' : 'right-click ground to set rally');
+            if (b.type === 'hq') parts.push('keep it standing');
+            selDetail.textContent = parts.join(' · ');
+          } else selDetail.textContent = `${Math.ceil(b.hp)}/${b.maxHp} HP · hostile`;
         } else { selTitle.textContent = 'No selection'; selDetail.textContent = COARSE ? 'Tap a unit · then tap ground' : 'Click a unit · drag to box-select'; }
       } else if (G.selection.unitIds.size) {
         const units = selectedUnits();
@@ -2444,7 +3111,8 @@
         if (units.length === 1) {
           const u = units[0];
           selTitle.textContent = u.def.name + (u.def.support ? ' · auto' : '');
-          selDetail.textContent = u.def.support ? `${Math.ceil(u.hp)}/${u.maxHp} HP · cargo ${Math.round(u.cargo || 0)}/${u.maxCargo}` : `${Math.ceil(u.hp)}/${u.maxHp} HP · ${u.def.role}`;
+          const rankTxt = (u.rank || 0) > 0 ? ` · ${rankName(u.rank)}` : '';
+          selDetail.textContent = u.def.support ? `${Math.ceil(u.hp)}/${u.maxHp} HP · cargo ${Math.round(u.cargo || 0)}/${u.maxCargo}` : `${Math.ceil(u.hp)}/${u.maxHp} HP · ${u.def.role}${rankTxt}`;
         } else if (!combat.length) {
           selTitle.textContent = `${units.length} harvesters`;
           selDetail.textContent = 'Harvesters run automatically';
@@ -2514,8 +3182,39 @@
     if (b) return { kind: 'building', entity: b };
     return null;
   }
+  function trySetRallyAt(x, y) {
+    const b = selectedOwnBuilding();
+    if (b && (b.type === 'barracks' || b.type === 'factory')) { setRallyPoint(b, x, y); return true; }
+    return false;
+  }
+  function setControlGroup(n, ids) {
+    G.groups[n] = Array.from(new Set(ids));
+    showToast(`Control group ${n} assigned — ${G.groups[n].length} unit${G.groups[n].length === 1 ? '' : 's'}`, '', 1500);
+    A.sfx('click');
+  }
+  function addControlGroup(n, ids) {
+    const existing = G.groups[n] || [];
+    G.groups[n] = Array.from(new Set([...existing, ...ids]));
+    showToast(`Added to control group ${n} — ${G.groups[n].length} unit${G.groups[n].length === 1 ? '' : 's'}`, '', 1500);
+    A.sfx('click');
+  }
+  function selectControlGroup(n) {
+    const ids = (G.groups[n] || []).filter((id) => G.units.some((u) => u.id === id && !u.dead && u.owner === PLAYER));
+    if (!ids.length) { showToast(`Control group ${n} is empty`, '', 1300); A.sfx('deny'); return; }
+    G.selection.buildingId = null; G.selection.unitIds.clear();
+    ids.forEach((id) => G.selection.unitIds.add(id));
+    G.attackMoveMode = false;
+    syncSelection();
+    updateCmdButtons(); updateHud(); A.sfx('select');
+    showToast(`Group ${n} — ${ids.length} unit${ids.length === 1 ? '' : 's'}`, '', 1100);
+  }
   function handleTap(x, y) {
     if (G.state !== 'playing' || G.paused || anyDialogOpen()) return;
+    if (G.superTargeting) {
+      const b = G.buildings.find((z) => z.id === G.superTargeting && !z.dead && z.chargeReady);
+      if (b) firePlayerSuperweapon(b, x, y); else { G.superTargeting = null; updateSuperPrompt(); }
+      return;
+    }
     if (G.placing) { placeStructureAt(x, y); return; }
     if (G.attackMoveMode) { issueMove(x, y, true); return; }
     const own = hitTestOwn(x, y);
@@ -2525,10 +3224,8 @@
       if (enemy) issueAttack(enemy.entity); else issueMove(x, y, false);
       return;
     }
-    if (enemy) {
-      // no combat selection: tapping an enemy does not issue orders
-      return;
-    }
+    if (enemy) return;
+    if (trySetRallyAt(x, y)) return;
     clearSelection();
   }
   function onPointerDown(e) {
@@ -2547,12 +3244,24 @@
         try { canvas.setPointerCapture(e.pointerId); } catch (_e2) { /* noop */ }
         return;
       }
+      if (G.superTargeting && e.button === 0) {
+        e.preventDefault();
+        const sb = G.buildings.find((z) => z.id === G.superTargeting && !z.dead && z.chargeReady);
+        if (sb) firePlayerSuperweapon(sb, p.x, p.y);
+        else { G.superTargeting = null; updateSuperPrompt(); }
+        return;
+      }
+      if (G.superTargeting && e.button === 2) {
+        e.preventDefault(); G.superTargeting = null; showToast('Targeting cancelled', '', 1100); updateSuperPrompt(); return;
+      }
       if (e.button === 2) {
         e.preventDefault();
         if (G.placing) { cancelPlacement(); return; }
         if (G.attackMoveMode) { toggleAttackMove(false); return; }
         const enemy = hitTestEnemy(p.x, p.y);
-        if (enemy) issueAttack(enemy.entity); else issueMove(p.x, p.y, false);
+        if (enemy) { issueAttack(enemy.entity); return; }
+        if (trySetRallyAt(p.x, p.y)) return;
+        issueMove(p.x, p.y, false);
         return;
       }
       if (e.button !== 0) return;
@@ -2659,6 +3368,7 @@
   }
   function toggleMute() {
     SAVE.muted = !SAVE.muted; A.setMuted(SAVE.muted); persist();
+    if (!SAVE.muted) A.startMusic();
     showToast(SAVE.muted ? 'Sound muted' : 'Sound on', '', 1200);
   }
   function updateCamera(dt) {
@@ -2704,6 +3414,7 @@
     if (code === 'KeyP') { e.preventDefault(); if (!e.repeat) togglePause(); return; }
     if (code === 'Escape') {
       if (G.paused) { togglePause(false); return; }
+      if (G.superTargeting) { G.superTargeting = null; updateSuperPrompt(); showToast('Targeting cancelled', '', 1100); return; }
       if (G.placing) { cancelPlacement(); return; }
       if (G.attackMoveMode) { toggleAttackMove(false); return; }
       if (G.selection.unitIds.size || G.selection.buildingId) { clearSelection(); return; }
@@ -2718,18 +3429,37 @@
     else if (code === 'KeyS') { e.preventDefault(); stopSelected(); }
     else if (code === 'KeyF') { e.preventDefault(); selectAllArmy(); }
     else if (code === 'KeyC') { e.preventDefault(); centerBase(); }
+    else if (code === 'KeyG') { e.preventDefault(); armSuperweapon(); }
+    else if (code === 'KeyV') { e.preventDefault(); toggleRepair(); }
+    else if (code === 'KeyX') { e.preventDefault(); sellSelectedBuilding(); }
     else if (code === 'Tab') {
       e.preventDefault();
-      const tabs = ['structures', 'infantry', 'vehicles'];
+      const tabs = ['base', 'defense', 'infantry', 'vehicles'];
       setTab(tabs[(tabs.indexOf(G.tab) + 1) % tabs.length]);
-      A.sfx('click');
-    } else if (/^Digit[1-7]$/.test(code)) {
+    } else if (/^Digit[1-9]$/.test(code)) {
       e.preventDefault();
       const n = Number(code.slice(5));
-      const items = G.tab === 'structures' ? BUILD_ORDER : UNIT_GROUPS.find((g) => g.id === G.tab).items;
-      const type = items[n - 1];
-      if (!type) return;
-      if (G.tab === 'structures') startPlacement(type); else queueUnit(type);
+      if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const ids = selectedUnits().filter((u) => u.owner === PLAYER).map((u) => u.id);
+        if (!ids.length) { showToast('Select units before assigning a control group', 'warn', 1500); return; }
+        addControlGroup(n, ids);
+      } else if (e.ctrlKey || e.metaKey || e.altKey) {
+        const ids = selectedUnits().filter((u) => u.owner === PLAYER).map((u) => u.id);
+        if (!ids.length) { showToast('Select units before assigning a control group', 'warn', 1500); return; }
+        setControlGroup(n, ids);
+      } else {
+        selectControlGroup(n);
+      }
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      const buildKeys = { KeyQ: 0, KeyW: 1, KeyE: 2, KeyR: 3, KeyT: 4, KeyY: 5 };
+      const bi = buildKeys[code];
+      if (bi != null) {
+        const defs = tabDefs(G.tab);
+        const it = defs[bi];
+        if (!it) return;
+        e.preventDefault();
+        if (it.kind === 'structure') startPlacement(it.type); else queueUnit(it.type);
+      }
     }
   }
   function onKeyUp(e) {
@@ -2740,7 +3470,9 @@
     document.querySelectorAll('[data-speed]').forEach((b) => b.addEventListener('click', () => { A.ensure(); setSpeed(Number(b.dataset.speed)); }));
     document.querySelector('[data-action="pause"]').addEventListener('click', () => togglePause());
     document.querySelector('[data-action="guide"]').addEventListener('click', () => openGuide('game'));
-    document.querySelectorAll('.tab-btn').forEach((b) => b.addEventListener('click', () => { A.ensure(); A.sfx('click'); setTab(b.dataset.tab); }));
+    document.querySelectorAll('.tab-btn').forEach((b) => b.addEventListener('click', () => { A.ensure(); setTab(b.dataset.tab); }));
+    const sp = $id('superPrompt');
+    if (sp) sp.addEventListener('click', () => { A.ensure(); armSuperweapon(); });
     $id('itemGrid').addEventListener('click', (e) => {
       const btn = e.target.closest('.item-btn'); if (!btn) return;
       A.ensure();
@@ -2754,6 +3486,8 @@
       const cmd = btn.dataset.cmd;
       if (cmd === 'attackmove') toggleAttackMove();
       else if (cmd === 'stop') stopSelected();
+      else if (cmd === 'repair') toggleRepair();
+      else if (cmd === 'sell') sellSelectedBuilding();
       else if (cmd === 'all') selectAllArmy();
       else if (cmd === 'base') { centerBase(); A.sfx('click'); }
     });
@@ -2833,13 +3567,24 @@
     if (!G || G.state !== 'playing' || G.paused) return;
     G.time += dt;
     updateConstruction(dt);
+    updateRepairs(dt);
+    if (G.state !== 'playing') return;
     updateProduction(dt);
+    updateSuperweapons(dt);
+    if (G.state !== 'playing') return;
+    const lowNow = powerStats(PLAYER).low;
+    if (lowNow !== G.lowPowerPrev) {
+      G.lowPowerPrev = lowNow;
+      if (lowNow) pushComms('Low power — production slowed', 'warn', { tag: 'HQ', ms: 5000 });
+      else if (G.time > 2) pushComms('Power restored', 'good', { tag: 'HQ', ms: 4000, sfx: false });
+    }
     updateUnits(dt);
     if (G.state !== 'playing') return;
     updateTurrets(dt);
     updateProjectiles(dt);
     if (G.state !== 'playing') return;
     updateWaves();
+    updateReinforcements();
     updateEffects(dt);
   }
   const STEP = 1 / 60;
@@ -2877,14 +3622,14 @@
     return {
       state: G.state, paused: G.paused, speed: G.speed, scene: G.scene ? G.scene.id : null, sceneIndex: G.sceneIndex, time: +G.time.toFixed(2), credits: Math.floor(G.credits),
       power: pw, lowPower: pw.low,
-      units: G.units.map((u) => ({ id: u.id, owner: u.owner, type: u.type, x: Math.round(u.x), y: Math.round(u.y), hp: Math.round(u.hp), maxHp: u.maxHp, order: u.order.type, selected: !!u.selected, cargo: Math.round(u.cargo || 0), phase: u.phase || null })),
-      buildings: G.buildings.map((b) => ({ id: b.id, owner: b.owner, type: b.type, tx: b.tx, ty: b.ty, x: Math.round(b.x), y: Math.round(b.y), hp: Math.round(b.hp), maxHp: b.maxHp, completed: b.completed, buildLeft: b.buildLeft ? +b.buildLeft.toFixed(1) : 0, selected: !!b.selected })),
+      units: G.units.map((u) => ({ id: u.id, owner: u.owner, type: u.type, x: Math.round(u.x), y: Math.round(u.y), hp: Math.round(u.hp), maxHp: u.maxHp, order: u.order.type, selected: !!u.selected, cargo: Math.round(u.cargo || 0), phase: u.phase || null, rank: u.rank || 0, xp: Math.round(u.xp || 0) })),
+      buildings: G.buildings.map((b) => ({ id: b.id, owner: b.owner, type: b.type, tx: b.tx, ty: b.ty, x: Math.round(b.x), y: Math.round(b.y), hp: Math.round(b.hp), maxHp: b.maxHp, completed: b.completed, buildLeft: b.buildLeft ? +b.buildLeft.toFixed(1) : 0, selected: !!b.selected, repairing: !!b.repairing, rally: b.rallyX != null ? [Math.round(b.rallyX), Math.round(b.rallyY)] : null, charge: b.def.superweapon ? +(b.charge || 0).toFixed(2) : null, chargeReady: !!b.chargeReady })),
       selection: { unitIds: Array.from(G.selection.unitIds), buildingId: G.selection.buildingId },
       placing: G.placing, attackMoveMode: G.attackMoveMode, tab: G.tab, selectionText: [$id('selTitle') && $id('selTitle').textContent, $id('selDetail') && $id('selDetail').textContent],
       queues: { infantry: { queue: G.prod.infantry.queue.map((i) => i.type), progress: +G.prod.infantry.progress.toFixed(2) }, vehicles: { queue: G.prod.vehicles.queue.map((i) => i.type), progress: +G.prod.vehicles.progress.toFixed(2) } },
       waves: G.waves.map((w) => ({ at: w.at, done: w.done })), waveIndex: G.waves.filter((w) => w.done).length,
       oreLeft: G.ore.reduce((s, o) => s + o.amount, 0), stats: { ...G.stats }, result: G.result ? { kind: G.result.kind, sceneIndex: G.result.sceneIndex } : null,
-      camera: { x: Math.round(G.camera.x), y: Math.round(G.camera.y) }, missionDialogOpen: missionDialog.open, guideDialogOpen: guideDialog.open,
+      superTargeting: G.superTargeting, groups: Object.fromEntries(Object.entries(G.groups || {}).map(([k, v]) => [k, v.length])), storm: (() => { const b = enemySuperweapon(); return b ? { charge: +(b.charge || 0).toFixed(2), ready: !!b.chargeReady, strikeTimer: +(b.strikeTimer || 0).toFixed(2) } : null; })(), lance: (() => { const b = playerSuperweapon(); return b ? { id: b.id, ready: true } : (G.buildings.find((x) => x.owner === PLAYER && x.type === 'lance') ? { id: G.buildings.find((x) => x.owner === PLAYER && x.type === 'lance').id, ready: false, charge: +(G.buildings.find((x) => x.owner === PLAYER && x.type === 'lance').charge || 0).toFixed(2) } : null); })(), camera: { x: Math.round(G.camera.x), y: Math.round(G.camera.y) }, missionDialogOpen: missionDialog.open, guideDialogOpen: guideDialog.open,
       titlePromptVisible: !titlePrompt.hidden, bodyClass: document.body.className, hudVisible: !hudTop.hidden, deckVisible: !commandDeck.hidden,
     };
   }
@@ -2939,6 +3684,9 @@
       issueMove: (x, y, am) => { issueMove(x, y, !!am); return qaSnapshot(); },
       issueAttack: (id) => { const e = G.units.find((x) => x.id === id) || G.buildings.find((x) => x.id === id); if (e) issueAttack(e); return qaSnapshot(); },
       chooseScene: (i) => { if (G.state === 'title') { selectSceneForDialog(i); } },
+      selectIds: (ids) => { G.selection.buildingId = null; G.selection.unitIds = new Set(ids); syncSelection(); updateHud(); return qaSnapshot(); },
+      setCharge: (id, v) => { const b = G.buildings.find((x) => x.id === id && !x.dead); if (b && b.def.superweapon) { b.charge = clamp(v, 0, 1); b.chargeReady = v >= 1; if (b.chargeReady) b.strikeTimer = 0; updateHud(); } return qaSnapshot(); },
+      fireLance: (x, y) => { const b = playerSuperweapon(); if (!b) return false; return firePlayerSuperweapon(b, x, y); },
       startSelected: () => startMission(currentSceneSelection),
       centerBase,
       get currentSceneSelection() { return currentSceneSelection; },

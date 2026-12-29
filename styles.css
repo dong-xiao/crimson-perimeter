@@ -461,3 +461,75 @@ body.in-game .command-deck { margin-top: 6px; }
   .title-prompt { padding: 12px 14px; width: 86%; }
   .title-prompt strong { font-size: 16px; }
 }
+
+/* v2: field comms, superweapon prompt, contextual building commands */
+.comms {
+  position: absolute; left: 10px; bottom: 10px; z-index: 22; display: flex; flex-direction: column; gap: 4px;
+  max-width: min(48%, 540px); pointer-events: none;
+}
+.comms-line {
+  display: flex; align-items: baseline; gap: 7px; padding: 5px 9px 5px 8px; opacity: 0; transform: translateX(-10px);
+  border-left: 2px solid var(--gold); border-radius: 0 6px 6px 0; background: linear-gradient(90deg, rgba(4, 11, 14, 0.93), rgba(4, 11, 14, 0.62));
+  color: #f1e8d4; font-family: var(--ui); font-size: 9.6px; font-weight: 700; line-height: 1.35; letter-spacing: 0.01em;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28); transition: opacity 180ms ease, transform 180ms ease;
+}
+.comms-line.show { opacity: 1; transform: translateX(0); }
+.comms-tag {
+  flex: 0 0 auto; color: var(--gold); font-family: var(--mono); font-size: 6.4px; font-weight: 800; letter-spacing: 0.08em;
+  padding: 2px 4px; border: 1px solid rgba(240, 195, 122, 0.32); border-radius: 3px; background: rgba(4, 11, 14, 0.6);
+}
+.comms-text { min-width: 0; }
+.comms-line.alert { border-left-color: var(--crimson2); }
+.comms-line.alert .comms-tag { color: #ffb2a7; border-color: rgba(255, 113, 100, 0.5); }
+.comms-line.alert .comms-text { color: #ffe1da; }
+.comms-line.warn { border-left-color: var(--amber); }
+.comms-line.warn .comms-tag { color: var(--amber); border-color: rgba(255, 207, 138, 0.4); }
+.comms-line.good { border-left-color: var(--mint); }
+.comms-line.good .comms-tag { color: var(--mint); border-color: rgba(142, 227, 192, 0.4); }
+.comms-line.info { border-left-color: var(--cyan); }
+.comms-line.info .comms-tag { color: var(--cyan); border-color: rgba(143, 208, 255, 0.4); }
+
+.super-prompt {
+  appearance: none; position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 24;
+  display: inline-flex; align-items: center; gap: 9px; padding: 9px 14px 8px; border-radius: 10px; cursor: pointer;
+  border: 1px solid #bff3ff; background: linear-gradient(180deg, rgba(16, 48, 61, 0.96), rgba(6, 22, 30, 0.97));
+  color: #e8fcff; box-shadow: 0 0 0 1px rgba(127, 224, 255, 0.22) inset, 0 10px 30px rgba(0, 0, 0, 0.5), 0 0 26px rgba(111, 212, 255, 0.28);
+  font-family: var(--mono); text-align: left; max-width: 88%;
+}
+.super-prompt .sp-kicker { color: #8fe2ff; font-size: 6.8px; font-weight: 800; letter-spacing: 0.14em; }
+.super-prompt strong { font-size: 9.4px; font-weight: 800; letter-spacing: 0.04em; color: #f4fdff; }
+.super-prompt kbd { font-size: 8px; color: #1a2730; background: #c8f5ff; border-color: #e7fcff; }
+.super-prompt:hover { filter: brightness(1.1); }
+.super-prompt:focus-visible { outline: 2px solid #fff4d0; outline-offset: 3px; }
+.super-prompt.armed { border-color: #ffe3a8; background: linear-gradient(180deg, rgba(61, 43, 17, 0.97), rgba(25, 17, 8, 0.97)); color: #fff5dd; box-shadow: 0 0 0 1px rgba(255, 220, 160, 0.25) inset, 0 12px 34px rgba(0, 0, 0, 0.55); }
+.super-prompt.armed .sp-kicker { color: #ffd48c; }
+.super-prompt.armed kbd { color: #2a1a07; background: #ffe3a8; border-color: #fff1cf; }
+.super-prompt.pulse { animation: superpulse 1.8s ease-in-out infinite; }
+@keyframes superpulse { 0%, 100% { box-shadow: 0 0 0 1px rgba(127, 224, 255, 0.22) inset, 0 10px 30px rgba(0, 0, 0, 0.5), 0 0 20px rgba(111, 212, 255, 0.22); } 50% { box-shadow: 0 0 0 1px rgba(127, 224, 255, 0.3) inset, 0 10px 30px rgba(0, 0, 0, 0.5), 0 0 36px rgba(111, 212, 255, 0.5); } }
+body.paused .super-prompt { display: none !important; }
+
+.building-only { display: none; }
+body.building-selected .building-only { display: flex; }
+body.building-selected .combat-only { display: none; }
+.cmd-btn[aria-pressed="true"].building-only { border-color: var(--mint); color: #d8fbe9; background: rgba(21, 55, 43, 0.78); box-shadow: 0 0 0 1px rgba(142, 227, 192, 0.3) inset; }
+.tab-row { gap: 2px; }
+.tab-btn { padding-left: 7px; padding-right: 7px; }
+.prod-status { min-width: 0; }
+
+@media (hover: none), (pointer: coarse) {
+  .comms { left: 7px; bottom: 8px; max-width: 62%; }
+  .comms-line { font-size: 8.6px; padding: 4px 7px; }
+  .super-prompt { padding: 8px 11px; bottom: 12px; min-height: 44px; max-width: 92%; flex-wrap: wrap; row-gap: 1px; }
+  .super-prompt .sp-kicker { flex-basis: 100%; }
+  .super-prompt strong { font-size: 8.8px; }
+  .super-prompt.pulse { animation-duration: 2.4s; }
+}
+@media (max-width: 700px) {
+  .comms { max-width: 80%; bottom: 7px; }
+  .comms-line { font-size: 8px; }
+  .super-prompt { bottom: 8px; width: 90%; justify-content: center; text-align: center; }
+  .super-prompt .sp-kicker { flex-basis: 100%; }
+  .prod-status { display: none; }
+  .tab-btn { padding-left: 6px; padding-right: 6px; font-size: 8.2px; }
+}
+@media (prefers-reduced-motion: reduce) { .super-prompt.pulse { animation: none; } }

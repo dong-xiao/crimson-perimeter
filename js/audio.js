@@ -100,10 +100,87 @@
       case 'harvest':
         if (!throttle('harvest', 120)) break;
         tone(860, 1040, 0.045, 'triangle', 0.045 * vol); break;
+      case 'comms':
+        if (!throttle('comms', 130)) break;
+        tone(1180, 1320, 0.035, 'square', 0.028 * vol); tone(900, 1040, 0.05, 'sine', 0.04 * vol, 0.055); break;
+      case 'alarm':
+        if (!throttle('alarm', 900)) break;
+        tone(620, 620, 0.13, 'square', 0.06 * vol); tone(470, 470, 0.16, 'square', 0.055 * vol, 0.17); break;
+      case 'beam':
+        if (!throttle('beam', 70)) break;
+        noise(0.2, 0.1 * vol, 'bandpass', 2600, 2.2); tone(1500, 420, 0.22, 'sawtooth', 0.055 * vol); tone(2400, 900, 0.14, 'sine', 0.05 * vol); break;
+      case 'flame':
+        if (!throttle('flame', 55)) break;
+        noise(0.2, 0.085 * vol, 'lowpass', 700, 0.7); noise(0.07, 0.035 * vol, 'bandpass', 1700, 1); break;
+      case 'thunder':
+        if (!throttle('thunder', 120)) break;
+        noise(0.6, 0.2 * vol, 'lowpass', 180, 0.7); tone(74, 34, 0.55, 'sine', 0.12 * vol); tone(900, 180, 0.16, 'sawtooth', 0.045 * vol); break;
+      case 'orbital':
+        noise(1.1, 0.26 * vol, 'lowpass', 260, 0.8); noise(0.7, 0.12 * vol, 'bandpass', 3000, 1.4); tone(1800, 120, 0.9, 'sine', 0.1 * vol); tone(90, 28, 0.9, 'sine', 0.2 * vol, 0.05); tone(2400, 600, 0.5, 'triangle', 0.05 * vol, 0.1); break;
+      case 'superready':
+        [523, 659, 784, 1047].forEach((f, i) => tone(f, f, 0.18, 'triangle', 0.09 * vol, i * 0.11)); noise(0.35, 0.05 * vol, 'bandpass', 2600, 0.8, 0.05); break;
+      case 'promote':
+        tone(660, 880, 0.1, 'triangle', 0.09 * vol); tone(880, 1320, 0.16, 'triangle', 0.1 * vol, 0.1); break;
+      case 'sell':
+        [880, 740, 620, 494].forEach((f, i) => tone(f, f * 0.92, 0.12, 'square', 0.055 * vol, i * 0.06)); break;
+      case 'reinforce':
+        [392, 523, 659].forEach((f, i) => tone(f, f, 0.16, 'triangle', 0.08 * vol, i * 0.12)); break;
       default: break;
     }
   };
   function setMuted(v) { muted = !!v; if (master) master.gain.value = muted ? 0 : 0.2; }
+  // A small original field-command soundtrack: sparse bass pulse, snare and a minor motif.
+  let musicTimer = null, musicGain = null, musicStep = 0, musicOn = false;
+  const BASS = [55, 55, 65.41, 55, 49, 49, 58.27, 49, 55, 55, 65.41, 73.42, 65.41, 61.74, 55, 49];
+  const PENT = [220, 261.63, 293.66, 329.63, 392, 440, 523.25];
+  function musicTick() {
+    if (!musicOn) return;
+    const c = ensure();
+    if (!c || !musicGain) return;
+    const step = musicStep++ % 16;
+    const t = c.currentTime;
+    // kick / pulse
+    if (step % 4 === 0) {
+      const o = c.createOscillator(), g = c.createGain();
+      o.type = 'sine'; o.frequency.setValueAtTime(78, t); o.frequency.exponentialRampToValueAtTime(38, t + 0.22);
+      g.gain.setValueAtTime(0.075, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+      o.connect(g); g.connect(musicGain); o.start(t); o.stop(t + 0.3);
+    }
+    // bass
+    if (step % 2 === 0) {
+      const o = c.createOscillator(), g = c.createGain(), f = c.createBiquadFilter();
+      o.type = 'sawtooth'; o.frequency.value = BASS[step];
+      f.type = 'lowpass'; f.frequency.value = 260; f.Q.value = 1.2;
+      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.026, t + 0.04); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.36);
+      o.connect(f); f.connect(g); g.connect(musicGain); o.start(t); o.stop(t + 0.4);
+    }
+    // hi-hat / rim
+    if (step % 4 === 2) {
+      const src = c.createBufferSource(); src.buffer = makeNoise();
+      const f = c.createBiquadFilter(), g = c.createGain();
+      f.type = 'highpass'; f.frequency.value = 5200;
+      g.gain.setValueAtTime(0.02, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
+      src.connect(f); f.connect(g); g.connect(musicGain); src.start(t); src.stop(t + 0.08);
+    }
+    // sparse motif every 4 bars
+    if (step === 0 || step === 6 || step === 10) {
+      const f0 = PENT[(musicStep + (step === 10 ? 2 : 0)) % PENT.length];
+      const o = c.createOscillator(), g = c.createGain();
+      o.type = 'triangle'; o.frequency.setValueAtTime(f0, t);
+      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.016, t + 0.06); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.75);
+      o.connect(g); g.connect(musicGain); o.start(t); o.stop(t + 0.8);
+    }
+  }
+  function startMusic() {
+    if (musicOn || muted) return;
+    const c = ensure();
+    if (!c) return;
+    if (!musicGain) { musicGain = c.createGain(); musicGain.gain.value = 0.42; musicGain.connect(master); }
+    musicOn = true; musicStep = 0;
+    if (musicTimer) clearInterval(musicTimer);
+    musicTimer = setInterval(musicTick, 235);
+  }
+  function stopMusic() { musicOn = false; if (musicTimer) { clearInterval(musicTimer); musicTimer = null; } }
   window.CP = window.CP || {};
-  window.CP.audio = { ensure, sfx, setMuted };
+  window.CP.audio = { ensure, sfx, setMuted, startMusic, stopMusic };
 })();
