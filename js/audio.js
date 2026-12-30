@@ -3,6 +3,8 @@
   'use strict';
   let ctx = null, master = null, muted = false, noiseBuf = null;
   let lastAt = {};
+  let amb = null, mixPan = 0;
+  let ambProfile = { active: true, paused: false, rain: 0, snow: 0, sea: 0.75, battle: 0 };
   function makeNoise() {
     if (!ctx) return null;
     if (noiseBuf) return noiseBuf;
@@ -20,12 +22,84 @@
         ctx = new AC();
         master = ctx.createGain();
         master.gain.value = 0.2;
-        master.connect(ctx.destination);
+        if (ctx.createDynamicsCompressor) {
+          const comp = ctx.createDynamicsCompressor();
+          comp.threshold.value = -16; comp.knee.value = 18; comp.ratio.value = 4;
+          comp.attack.value = 0.006; comp.release.value = 0.24;
+          master.connect(comp); comp.connect(ctx.destination);
+        } else {
+          master.connect(ctx.destination);
+        }
+        buildAmbience();
+        applyAmbience(0.5);
       } catch (_err) { ctx = null; return null; }
     }
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
     return ctx;
   }
+  function connectOut(node) {
+    if (mixPan && ctx && ctx.createStereoPanner) {
+      try {
+        const p = ctx.createStereoPanner();
+        p.pan.value = Math.max(-1, Math.min(1, mixPan));
+        node.connect(p); p.connect(master);
+        return;
+      } catch (_err) { /* fall through */ }
+    }
+    node.connect(master);
+  }
+
+  function makeAmbSource(filterType, freq, q, seconds) {
+    const src = ctx.createBufferSource();
+    const len = Math.floor(ctx.sampleRate * (seconds || 2.4));
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const dat = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) dat[i] = Math.random() * 2 - 1;
+    src.buffer = buf; src.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = filterType; filter.frequency.value = freq; filter.Q.value = q;
+    const gain = ctx.createGain(); gain.gain.value = 0;
+    src.connect(filter); filter.connect(gain); gain.connect(master); src.start();
+    return { src, filter, gain };
+  }
+
+  function buildAmbience() {
+    if (!ctx || amb) return;
+    try {
+      amb = {
+        wind: makeAmbSource('bandpass', 360, 0.42),
+        sea: makeAmbSource('bandpass', 560, 0.55),
+        rain: makeAmbSource('bandpass', 2400, 0.35),
+        snow: makeAmbSource('highpass', 4400, 0.35),
+        battle: makeAmbSource('lowpass', 95, 0.5),
+      };
+    } catch (_err) { amb = null; }
+  }
+
+  function ambSet(param, value, tc) {
+    if (!ctx) return;
+    try { param.setTargetAtTime(value, ctx.currentTime, tc == null ? 0.5 : tc); } catch (_err) { param.value = value; }
+  }
+
+  function applyAmbience(tc) {
+    if (!ctx || !amb) return;
+    const p = ambProfile;
+    const active = p.active ? 1 : 0.25;
+    const quiet = p.paused ? 0.45 : 1;
+    ambSet(amb.wind.gain.gain, 0.038 * active * quiet, tc);
+    ambSet(amb.sea.gain.gain, 0.07 * (p.sea || 0) * active * quiet * (0.68 + 0.32 * Math.sin(performance.now() / 1700)), tc);
+    ambSet(amb.rain.gain.gain, 0.085 * (p.rain || 0) * active * quiet, tc);
+    ambSet(amb.snow.gain.gain, 0.02 * (p.snow || 0) * active * quiet, tc);
+    ambSet(amb.battle.gain.gain, 0.13 * (p.battle || 0) * active, tc);
+    ambSet(amb.wind.filter.frequency, (p.battle || 0) > 0.55 ? 300 : 380, tc);
+    ambSet(amb.rain.filter.frequency, 2300 + 500 * (p.rain || 0), tc);
+  }
+
+  function ambience(profile) {
+    if (profile && typeof profile === 'object') ambProfile = Object.assign({}, ambProfile, profile);
+    applyAmbience(0.45);
+  }
+
   function tone(freq, endFreq, dur, type, vol, delay) {
     const c = ensure();
     if (!c || !master) return;
@@ -38,7 +112,7 @@
     g.gain.setValueAtTime(0.0001, t);
     g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol == null ? 0.12 : vol), t + 0.012);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g); g.connect(master);
+    o.connect(g); connectOut(g);
     o.start(t); o.stop(t + dur + 0.03);
   }
   function noise(dur, vol, filterType, freq, q, delay) {
@@ -54,7 +128,7 @@
     const g = c.createGain();
     g.gain.setValueAtTime(Math.max(0.0002, vol == null ? 0.12 : vol), t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    src.connect(f); f.connect(g); g.connect(master);
+    src.connect(f); f.connect(g); connectOut(g);
     src.start(t); src.stop(t + dur + 0.03);
   }
   function throttle(name, ms) {
@@ -68,6 +142,7 @@
     const c = ensure();
     if (!c) return;
     const vol = opts.vol == null ? 1 : opts.vol;
+    mixPan = opts.pan == null ? 0 : Math.max(-1, Math.min(1, opts.pan));
     switch (name) {
       case 'click': tone(520, 380, 0.045, 'square', 0.06 * vol); break;
       case 'select': tone(660, 880, 0.055, 'triangle', 0.09 * vol); break;
@@ -145,6 +220,7 @@
         noise(0.08, 0.08 * vol, 'lowpass', 380, 0.8); tone(95, 50, 0.1, 'sine', 0.05 * vol); break;
       default: break;
     }
+    mixPan = 0;
   };
   function setMuted(v) { muted = !!v; if (master) master.gain.value = muted ? 0 : 0.2; }
   // A small original field-command soundtrack: sparse bass pulse, snare and a minor motif.
@@ -200,5 +276,5 @@
   }
   function stopMusic() { musicOn = false; if (musicTimer) { clearInterval(musicTimer); musicTimer = null; } }
   window.CP = window.CP || {};
-  window.CP.audio = { ensure, sfx, setMuted, startMusic, stopMusic };
+  window.CP.audio = { ensure, sfx, setMuted, ambience, startMusic, stopMusic };
 })();
