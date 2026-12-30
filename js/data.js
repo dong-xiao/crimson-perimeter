@@ -38,7 +38,7 @@
   const CORRIDOR = { x: 24, y: 0, w: 11, h: 40 };
   const BASE_LAYOUT = {
     hq: [{ x: 0, y: 0, w: 4, h: 4 }],
-    power: [{ x: 5, y: 0, w: 2, h: 2 }, { x: 5, y: 3, w: 2, h: 2 }, { x: 8, y: 0, w: 2, h: 2 }],
+    power: [{ x: 5, y: 0, w: 2, h: 2 }, { x: 5, y: 3, w: 2, h: 2 }, { x: 8, y: 0, w: 2, h: 2 }, { x: 8, y: 3, w: 2, h: 2 }],
     refinery: [{ x: 0, y: 5, w: 3, h: 3 }],
     barracks: [{ x: -4, y: 2, w: 2, h: 2 }],
     factory: [{ x: 7, y: 6, w: 3, h: 3 }],
@@ -48,6 +48,8 @@
     arc: [{ x: -4, y: 7, w: 2, h: 2 }, { x: 0, y: 9, w: 2, h: 2 }],
     storm: [{ x: 12, y: 1, w: 3, h: 3 }],
     lance: [{ x: 0, y: 9, w: 3, h: 3 }],
+    drydock: { player: [{ x: 16, y: 8, w: 3, h: 3 }], enemy: [{ x: 10, y: 12, w: 3, h: 3 }] },
+    airbase: { player: [{ x: 11, y: -7, w: 3, h: 3 }], enemy: [{ x: -8, y: 8, w: 3, h: 3 }] },
   };
 
   // ---------------------------------------------------------------------------
@@ -63,10 +65,10 @@
     },
     rocket: {
       id: 'rocket', name: 'Rocket Trooper', role: 'Infantry', icon: 'RKT',
-      desc: 'Anti-vehicle infantry. Fragile, but deadly to armour and structures.',
+      desc: 'Anti-vehicle and anti-air infantry. Fragile, but deadly to armour, aircraft and structures.',
       cost: 180, time: 5.0, hp: 88, speed: 52, radius: 7, range: 170, damage: 27, cooldown: 1.45,
-      projSpeed: 520, aggro: 220, sx: 1.2, sy: 1.2, color: '#ffd58a',
-      mult: { inf: 0.5, veh: 1.45, bld: 1.2 }, req: ['barracks'], hotkey: 2,
+      projSpeed: 520, aggro: 220, sx: 1.2, sy: 1.2, color: '#ffd58a', antiAir: true,
+      mult: { inf: 0.5, veh: 1.45, bld: 1.2, air: 1.15 }, req: ['barracks'], hotkey: 2,
     },
     buggy: {
       id: 'buggy', name: 'Scout Buggy', role: 'Vehicle', icon: 'BUG',
@@ -91,10 +93,10 @@
     },
     lancer: {
       id: 'lancer', name: 'Lancer', role: 'Vehicle', icon: 'LNC',
-      desc: 'Beam tank. An instant-hit particle lance shreds armour and structures; requires a Tech Lab.',
+      desc: 'Beam tank. An instant-hit particle lance shreds armour, structures and aircraft; requires a Tech Lab.',
       cost: 800, time: 11, hp: 300, speed: 62, radius: 14, range: 212, damage: 58, cooldown: 2.2,
-      projSpeed: 0, beam: true, aggro: 270, sx: 1.45, sy: 1.45, color: '#9fe9ff',
-      mult: { inf: 0.75, veh: 1.25, bld: 1.2 }, req: ['factory', 'tech'],
+      projSpeed: 0, beam: true, aggro: 270, sx: 1.45, sy: 1.45, color: '#9fe9ff', antiAir: true,
+      mult: { inf: 0.75, veh: 1.25, bld: 1.2, air: 1.0 }, req: ['factory', 'tech'],
     },
     incinerator: {
       id: 'incinerator', name: 'Incinerator', role: 'Infantry', icon: 'FLM',
@@ -110,6 +112,34 @@
       projSpeed: 520, aggro: 265, sx: 1.7, sy: 1.7, color: '#ffd0a0',
       mult: { inf: 1.0, veh: 1.15, bld: 1.15 }, req: [],
     },
+    cutter: {
+      id: 'cutter', name: 'Patrol Cutter', role: 'Navy', icon: 'CUT',
+      desc: 'Fast river and coastal patrol boat. Strafes shore targets and skirmishes with enemy craft.',
+      cost: 450, time: 5.5, hp: 240, speed: 92, radius: 16, range: 210, damage: 18, cooldown: 0.7,
+      projSpeed: 620, aggro: 235, sx: 1.55, sy: 1.55, color: '#a8e6ff', naval: true,
+      mult: { inf: 0.55, veh: 1.0, bld: 0.65 }, req: ['drydock'],
+    },
+    destroyer: {
+      id: 'destroyer', name: 'Destroyer', role: 'Navy', icon: 'DSR',
+      desc: 'Capital ship with a long-range main battery and anti-air missiles. The anchor of any fleet.',
+      cost: 1100, time: 11, hp: 680, speed: 58, radius: 23, range: 280, damage: 55, cooldown: 1.8,
+      projSpeed: 480, aggro: 300, splash: 24, sx: 2.0, sy: 2.0, color: '#b5edff', naval: true, antiAir: true,
+      mult: { inf: 0.8, veh: 1.3, bld: 1.15, air: 1.05 }, req: ['drydock'],
+    },
+    kestrel: {
+      id: 'kestrel', name: 'Kestrel', role: 'Air', icon: 'KST',
+      desc: 'Air-superiority fighter. Fast and deadly against other aircraft; light strafing against ground targets.',
+      cost: 600, time: 8, hp: 160, speed: 200, radius: 14, range: 170, damage: 24, cooldown: 0.55,
+      projSpeed: 840, aggro: 235, sx: 1.3, sy: 1.3, color: '#d9f6ff', flying: true, antiAir: true,
+      mult: { inf: 0.55, veh: 0.45, bld: 0.25, air: 1.6 }, req: ['airbase'],
+    },
+    bomber: {
+      id: 'bomber', name: 'Raven Bomber', role: 'Air', icon: 'BMR',
+      desc: 'Heavy bomber. Lays splash bombs on ships, armour and buildings; defenceless against fighters.',
+      cost: 900, time: 11, hp: 260, speed: 120, radius: 19, range: 165, damage: 85, cooldown: 2.9,
+      projSpeed: 330, aggro: 195, splash: 55, sx: 1.75, sy: 1.75, color: '#ffd9a0', flying: true, airToGround: true,
+      mult: { inf: 1.1, veh: 1.25, bld: 1.9, air: 0 }, req: ['airbase'],
+    },
     harvester: {
       id: 'harvester', name: 'Ore Harvester', role: 'Support', icon: 'HRV',
       desc: 'Automated. Mines ore and returns it to a Refinery; does not fight.',
@@ -118,7 +148,7 @@
       mult: { inf: 0, veh: 0, bld: 0 }, req: [], hotkey: 0, support: true,
     },
   };
-  const UNIT_ORDER = ['rifle', 'rocket', 'buggy', 'tank', 'siege', 'lancer', 'incinerator', 'juggernaut'];
+  const UNIT_ORDER = ['rifle', 'rocket', 'buggy', 'tank', 'siege', 'lancer', 'incinerator', 'juggernaut', 'cutter', 'destroyer', 'kestrel', 'bomber'];
   const UNIT_GROUPS = [
     { id: 'infantry', label: 'Infantry', items: ['rifle', 'rocket'] },
     { id: 'vehicles', label: 'Vehicles', items: ['buggy', 'tank', 'siege', 'lancer'] },
@@ -158,18 +188,26 @@
       weapon: { range: 195, damage: 20, cooldown: 0.55, projSpeed: 680, mult: { inf: 1.35, veh: 0.75, bld: 0.35 } },
     },
     rocket_turret: {
-      id: 'rocket_turret', name: 'Rocket Battery', icon: 'MSL', desc: 'Long-range anti-armour defence. Requires War Factory. Uses 25 power.',
+      id: 'rocket_turret', name: 'Rocket Battery', icon: 'MSL', desc: 'Long-range anti-armour and anti-air defence. Requires War Factory. Uses 25 power.',
       cost: 600, time: 7, hp: 560, power: -25, size: 2, req: ['factory'], buildable: true, defense: true,
-      weapon: { range: 270, damage: 55, cooldown: 2.3, projSpeed: 420, mult: { inf: 0.35, veh: 1.55, bld: 1.05 } },
+      weapon: { range: 270, damage: 55, cooldown: 2.3, projSpeed: 420, antiAir: true, mult: { inf: 0.35, veh: 1.55, bld: 1.05, air: 1.1 } },
     },
     relay: {
       id: 'relay', name: 'Crimson Relay', icon: 'RLY', desc: 'Broadcasts the Directorate command net. Destroy every relay to break their grip.',
       cost: 0, time: 0, hp: 700, power: 0, size: 2, req: [], buildable: false, special: true,
     },
     arc: {
-      id: 'arc', name: 'Arc Pylon', icon: 'ARC', desc: 'Chain-lightning defence; arcs between up to three targets. Requires a Tech Lab. Uses 30 power.',
+      id: 'arc', name: 'Arc Pylon', icon: 'ARC', desc: 'Chain-lightning defence; arcs between up to three targets, including aircraft. Requires a Tech Lab. Uses 30 power.',
       cost: 1000, time: 9, hp: 620, power: -30, size: 2, req: ['tech'], buildable: true, defense: true,
-      weapon: { range: 230, damage: 42, cooldown: 1.7, mult: { inf: 1.15, veh: 1.35, bld: 0.65 }, chain: 3, chainRange: 96 },
+      weapon: { range: 230, damage: 42, cooldown: 1.7, antiAir: true, mult: { inf: 1.15, veh: 1.35, bld: 0.65, air: 1.0 }, chain: 3, chainRange: 96 },
+    },
+    drydock: {
+      id: 'drydock', name: 'Drydock', icon: 'DRY', desc: 'Naval yard. Builds Patrol Cutters and Destroyers; must be placed on open water within range of your base. Uses 40 power.',
+      cost: 1000, time: 12, hp: 800, power: -40, size: 3, req: ['factory', 'refinery'], buildable: true, waterOnly: true, roleLabel: 'NAVAL YARD',
+    },
+    airbase: {
+      id: 'airbase', name: 'Airfield', icon: 'AIR', desc: 'Builds Kestrel fighters and Raven bombers. Requires a Tech Lab. Uses 30 power.',
+      cost: 900, time: 11, hp: 700, power: -30, size: 3, req: ['factory', 'tech'], buildable: true, roleLabel: 'AIR BASE',
     },
     lance: {
       id: 'lance', name: 'Orbital Lance', icon: 'ION', desc: 'Superweapon. Charges 75s while powered, then fire it from the ready prompt (G). Uses 80 power. One only.',
@@ -187,6 +225,7 @@
     { id: 'defense', label: 'Defense', items: ['turret', 'rocket_turret', 'arc'] },
     { id: 'infantry', label: 'Infantry', items: ['rifle', 'rocket'] },
     { id: 'vehicles', label: 'Vehicles', items: ['buggy', 'tank', 'siege', 'lancer'] },
+    { id: 'airsea', label: 'Air & Sea', items: ['drydock', 'airbase', 'cutter', 'destroyer', 'kestrel', 'bomber'] },
   ];
   const BUILD_ORDER = BUILD_GROUPS.flatMap((g) => g.items);
   const BUILD_KEYS = ['Q', 'W', 'E', 'R', 'T', 'Y'];
@@ -210,7 +249,7 @@
       desc: 'The Crimson Directorate has seized the docks across the bay. Establish a base, build a War Factory and dismantle their forward command post before reinforcements dig in.',
       objectiveType: 'hq', objective: 'Destroy the Crimson forward HQ',
       brief: 'Commander, the Crimson forward command post sits east of the bay. Build a War Factory, mass armour and level it. Keep your own Command Post standing.',
-      hints: ['Turn credits into an army, then push east. New units rally at the base front automatically.', 'Build a War Factory (Refinery + Barracks) for vehicles; a Tech Lab unlocks Lancers, Arc Pylons and the Orbital Lance.', 'Rocket Troopers crack armour. Select one of your buildings to repair (V) or sell (X). Control groups: Ctrl+1–9 assign, 1–9 recall.', 'The enemy never repairs. Hit power plants to slow their defences.'],
+      hints: ['Turn credits into an army, then push east. New units rally at the base front automatically.', 'Build a War Factory (Refinery + Barracks) for vehicles; a Tech Lab unlocks Lancers, Arc Pylons and the Orbital Lance.', 'Rocket Troopers crack armour. Select one of your buildings to repair (V) or sell (X). Control groups: Shift+1–9 assign/add, 1–9 recall.', 'The enemy never repairs. Hit power plants to slow their defences.'],
       startCredits: 4200, startTab: 'base',
       playerBuildings: ['hq', 'power', 'refinery', 'barracks', 'turret'],
       playerUnits: ['rifle', 'rifle', 'rifle', 'rocket'],
@@ -225,7 +264,7 @@
       reinforcements: [{ at: 70, units: { rifle: 2, tank: 1 } }],
       relayPositions: [],
       ore: [[16, 20, 2500], [6, 20, 2200], [29, 16, 3000], [27, 25, 2500], [48, 16, 2600]],
-      water: [[0, 0, 24, 5], [30, 30, 26, 10]],
+      water: [[0, 0, 24, 5], [26, 31, 30, 9], [51, 19, 5, 12]],
       landmark: { type: 'bridge', x: 31, y: 29, w: 9, h: 8 },
       road: [[18, 20, 10, 2], [26, 12, 2, 10], [26, 12, 18, 2]],
       theme: {
@@ -258,14 +297,14 @@
       reinforcements: [{ at: 55, units: { rifle: 2, rocket: 2 } }, { at: 120, units: { tank: 2 } }],
       relayPositions: [],
       ore: [[17, 20, 2500], [6, 20, 2200], [29, 16, 3000], [27, 25, 2500], [48, 16, 2800]],
-      water: [[38, 34, 16, 6]],
+      water: [[26, 33, 30, 7], [51, 19, 5, 14]],
       landmark: { type: 'mall', x: 29, y: 20, w: 11, h: 9 },
       road: [[22, 26, 8, 2], [27, 14, 2, 12], [27, 14, 14, 2]],
       theme: {
         ground: '#6c7857', groundAlt: '#5f6d4e', groundDark: '#4c5a3f', road: '#5a5c5e', roadLine: '#d0c8ae',
         plaza: '#c2bca8', water: '#3a7895', waterDeep: '#285870', waterLight: '#7fb4c7',
         roof: ['#d8d2c1', '#bfc2b7', '#8e9a8c', '#a6a08f'], foliage: '#44653f', foliage2: '#587c4b',
-        accent: '#8fd0ff', weather: 'leaves', light: 'day', haze: 'rgba(160,200,220,0.04)',
+        accent: '#8fd0ff', weather: 'rain', light: 'day', haze: 'rgba(160,200,220,0.04)',
       },
     },
     {
@@ -292,7 +331,7 @@
       reinforcements: [{ at: 50, units: { buggy: 2, tank: 1 } }, { at: 110, units: { rocket: 2, tank: 1 } }],
       relayPositions: [[36, 16], [47, 16], [43, 2]],
       ore: [[18, 20, 2500], [6, 20, 2200], [29, 16, 3000], [27, 25, 2500], [52, 16, 3000]],
-      water: [[44, 35, 8, 5]],
+      water: [[26, 33, 30, 7], [51, 19, 5, 14]],
       landmark: { type: 'studio', x: 28, y: 20, w: 12, h: 9 },
       road: [[22, 27, 8, 2], [27, 13, 2, 14], [27, 13, 14, 2]],
       theme: {
@@ -309,24 +348,24 @@
       desc: 'The Directorate has turned the Left Bank into a fortress. Their HQ is ringed by Rocket Batteries and armour. Crack the ring and drop their command post by the river.',
       objectiveType: 'hq', objective: 'Destroy the Crimson citadel HQ',
       brief: 'The Seine is their moat and the tower is their signal mast. Their HQ is behind layered Rocket Batteries — mass armour, bring mortar support and knock out the power grid first.',
-      hints: ['Rocket Batteries shred tanks — bait them with cheap units or outrange them with Siege Mortars.', 'Your Tech Lab is already built: Siege Mortars, Lancers, Arc Pylons and your own Orbital Lance are available.', 'The Crimson Storm Array charges beside their HQ. Destroy it or knock out enough power to stall it.', 'Enemy turrets slow when power is short, but they also repair nothing — raid power early.'],
-      startCredits: 5200, startTab: 'vehicles',
-      playerBuildings: ['hq', 'power', 'power', 'power', 'refinery', 'barracks', 'factory', 'tech', 'turret', 'turret'],
-      playerUnits: ['rifle', 'rifle', 'rifle', 'rocket', 'rocket', 'tank', 'tank', 'siege'],
-      enemyBuildings: ['hq', 'power', 'power', 'power', 'refinery', 'barracks', 'factory', 'tech', 'arc', 'storm', 'turret', 'turret', 'turret', 'rocket_turret', 'rocket_turret'],
+      hints: ['Rocket Batteries shred tanks — bait them with cheap units or outrange them with Siege Mortars.', 'Your Drydock and Airfield are already standing: launch cutters, destroyers, Kestrels and Ravens to fight for the Seine and the sky.', 'The Crimson Storm Array charges beside their HQ. Destroy it or knock out enough power to stall it.', 'Crimson Rocket Troopers and Rocket Batteries hit aircraft — escort bombers with Kestrels and keep AA near your fleet.'],
+      startCredits: 5200, startTab: 'airsea',
+      playerBuildings: ['hq', 'power', 'power', 'power', 'refinery', 'barracks', 'factory', 'tech', 'drydock', 'airbase', 'turret', 'turret'],
+      playerUnits: ['rifle', 'rifle', 'rifle', 'rocket', 'rocket', 'tank', 'tank', 'siege', 'cutter', 'kestrel'],
+      enemyBuildings: ['hq', 'power', 'power', 'power', 'power', 'refinery', 'barracks', 'factory', 'tech', 'arc', 'storm', 'drydock', 'airbase', 'turret', 'turret', 'turret', 'rocket_turret', 'rocket_turret'],
       enemyUnits: ['rifle', 'rifle', 'rifle', 'rocket', 'rocket', 'buggy', 'buggy', 'tank', 'tank', 'tank', 'siege', 'incinerator', 'incinerator', 'juggernaut'],
       enemyHqScale: 1.15,
       enemyWaves: [
         { at: 40, units: { rifle: 2, buggy: 2, tank: 1 } },
-        { at: 85, units: { rocket: 2, tank: 2 } },
+        { at: 85, units: { rocket: 2, tank: 2, cutter: 1, kestrel: 1 } },
         { at: 130, units: { buggy: 3, tank: 2, incinerator: 2 } },
-        { at: 175, units: { rifle: 3, rocket: 2, tank: 2, juggernaut: 1 } },
+        { at: 175, units: { rifle: 3, rocket: 2, tank: 2, juggernaut: 1, destroyer: 1, bomber: 1 } },
         { at: 225, units: { tank: 2, siege: 1, juggernaut: 1 } },
       ],
       reinforcements: [{ at: 60, units: { tank: 2, rocket: 2 } }, { at: 130, units: { tank: 2, siege: 1 } }],
       relayPositions: [],
       ore: [[18, 20, 2500], [6, 20, 2200], [29, 16, 3000], [27, 25, 2500], [48, 16, 2800], [6, 13, 2000]],
-      water: [[0, 9, 24, 3], [38, 34, 18, 6]],
+      water: [[0, 9, 24, 3], [26, 33, 30, 7], [51, 19, 5, 14]],
       landmark: { type: 'tower', x: 30, y: 19, w: 7, h: 11 },
       road: [[22, 26, 8, 2], [27, 13, 2, 13], [27, 13, 14, 2]],
       theme: {
@@ -343,25 +382,25 @@
       desc: 'The Crimson High Command is dug in behind the Kremlin wall. Every road is mined with firepower and the snow hides their columns. Bring everything you have and finish this.',
       objectiveType: 'hq', objective: 'Destroy the Crimson High Command',
       brief: 'This is the last door. Their High Command is reinforced and the perimeter bristles with Rocket Batteries. Build heavy, shield your Siege Mortars and break the wall before their armour rolls over you.',
-      hints: ['Build extra Power Plants early — a low-power base loses fights and stalls your Orbital Lance.', 'Your Orbital Lance starts charging at once. Fire it with G or the ready prompt when the enemy deathball gathers.', 'Crimson Juggernauts and Incinerators lead their late waves. Keep Rocket Troopers and Lancers behind your tanks.', 'Their Storm Array charges beside the High Command; destroy it or hit power to stall the countdown.'],
-      startCredits: 5000, startTab: 'vehicles',
-      playerBuildings: ['hq', 'power', 'power', 'power', 'refinery', 'barracks', 'factory', 'tech', 'arc', 'lance', 'turret', 'turret', 'rocket_turret'],
-      playerUnits: ['rifle', 'rifle', 'rifle', 'rifle', 'rocket', 'rocket', 'rocket', 'tank', 'tank', 'tank', 'siege'],
-      enemyBuildings: ['hq', 'power', 'power', 'power', 'refinery', 'barracks', 'factory', 'tech', 'arc', 'storm', 'turret', 'turret', 'turret', 'rocket_turret', 'rocket_turret', 'rocket_turret'],
+      hints: ['Build extra Power Plants early — a low-power base loses fights and stalls your Orbital Lance.', 'Your Orbital Lance starts charging at once. Fire it with G or the ready prompt when the enemy deathball gathers.', 'Your Drydock and Airfield start ready: use destroyers and Ravens against Crimson cutters, Kestrels and late air raids.', 'Their Storm Array charges beside the High Command; destroy it or hit power to stall the countdown.'],
+      startCredits: 5000, startTab: 'airsea',
+      playerBuildings: ['hq', 'power', 'power', 'power', 'power', 'refinery', 'barracks', 'factory', 'tech', 'arc', 'lance', 'drydock', 'airbase', 'turret', 'turret', 'rocket_turret'],
+      playerUnits: ['rifle', 'rifle', 'rifle', 'rifle', 'rocket', 'rocket', 'rocket', 'tank', 'tank', 'tank', 'siege', 'destroyer', 'bomber'],
+      enemyBuildings: ['hq', 'power', 'power', 'power', 'power', 'refinery', 'barracks', 'factory', 'tech', 'arc', 'storm', 'drydock', 'airbase', 'turret', 'turret', 'turret', 'rocket_turret', 'rocket_turret', 'rocket_turret'],
       enemyUnits: ['rifle', 'rifle', 'rifle', 'rifle', 'rocket', 'rocket', 'rocket', 'buggy', 'buggy', 'tank', 'tank', 'tank', 'tank', 'siege', 'siege', 'incinerator', 'juggernaut'],
       enemyHqScale: 1.3,
       enemyWaves: [
         { at: 35, units: { rifle: 3, buggy: 2, tank: 1 } },
-        { at: 75, units: { rocket: 2, tank: 2 } },
+        { at: 75, units: { rocket: 2, tank: 2, cutter: 1, kestrel: 1 } },
         { at: 115, units: { rifle: 3, rocket: 2, tank: 2, incinerator: 2 } },
-        { at: 160, units: { buggy: 2, tank: 3, juggernaut: 1 } },
+        { at: 160, units: { buggy: 2, tank: 3, juggernaut: 1, destroyer: 1, bomber: 1 } },
         { at: 205, units: { rocket: 2, tank: 2, siege: 1, juggernaut: 1 } },
-        { at: 255, units: { tank: 3, siege: 1, juggernaut: 1 } },
+        { at: 255, units: { tank: 3, siege: 1, juggernaut: 1, cutter: 2, kestrel: 1 } },
       ],
       reinforcements: [{ at: 55, units: { tank: 2, rocket: 2 } }, { at: 120, units: { tank: 2, siege: 1 } }, { at: 190, units: { tank: 2, rocket: 2 } }],
       relayPositions: [],
       ore: [[18, 20, 2500], [6, 20, 2200], [29, 16, 3000], [27, 25, 2500], [48, 17, 2800], [6, 13, 2000]],
-      water: [[43, 35, 9, 5]],
+      water: [[26, 33, 30, 7], [51, 19, 5, 14]],
       landmark: { type: 'kremlin', x: 29, y: 20, w: 11, h: 9 },
       road: [[22, 26, 8, 2], [27, 12, 2, 14], [27, 12, 14, 2]],
       theme: {

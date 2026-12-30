@@ -15,6 +15,7 @@
   const $id = (id) => document.getElementById(id);
   const canvas = $id('game');
   const ctx = canvas.getContext('2d');
+  let bloomCanvas = null, bloomCtx = null;
   const minimap = $id('minimap');
   const mctx = minimap.getContext('2d');
   const missionDialog = $id('missionDialog');
@@ -94,7 +95,7 @@
       ore: [], nextId: 0, selection: { unitIds: new Set(), buildingId: null },
       placing: null, attackMove: false, hover: { x: 0, y: 0, active: false, valid: false, tx: 0, ty: 0 },
       pointer: { x: 0, y: 0, inside: false, type: 'mouse' },
-      drag: null, keys: new Set(), prod: { infantry: { queue: [], progress: 0 }, vehicles: { queue: [], progress: 0 } },
+      drag: null, keys: new Set(), prod: { infantry: { queue: [], progress: 0 }, vehicles: { queue: [], progress: 0 }, naval: { queue: [], progress: 0 }, air: { queue: [], progress: 0 } },
       tab: 'base', waves: [], waveIndex: 0, stats: { kills: 0, lost: 0, bldLost: 0, built: 0, structures: 0, ore: 0 },
       result: null, toastUntil: 0, ui: {}, dialogOpen: false, autoPause: true, started: false,
       weather: [], attackMoveMode: false, buildBlock: new Int16Array(MAP_W * MAP_H), pathRng: 1,
@@ -127,6 +128,10 @@
   function isStaticBlocked(tx, ty) { return !inMap(tx, ty) || !!(MAP && MAP.blocked[idx(tx, ty)]); }
   function isWalkable(tx, ty) { return inMap(tx, ty) && MAP && !MAP.blocked[idx(tx, ty)] && G.buildBlock[idx(tx, ty)] === 0; }
   function isWalkableWorld(x, y) { return isWalkable(Math.floor(x / TILE), Math.floor(y / TILE)); }
+  function isWaterTile(tx, ty) { return inMap(tx, ty) && !!(MAP && MAP.water && MAP.water[idx(tx, ty)]); }
+  function isOpenWater(tx, ty) { return isWaterTile(tx, ty) && G.buildBlock[idx(tx, ty)] === 0; }
+  function isOpenWaterWorld(x, y) { return isOpenWater(Math.floor(x / TILE), Math.floor(y / TILE)); }
+  function isWaterWorld(x, y) { return isWaterTile(Math.floor(x / TILE), Math.floor(y / TILE)); }
   function markBuildingTiles(b, value) {
     for (let y = b.ty; y < b.ty + b.size; y++) for (let x = b.tx; x < b.tx + b.size; x++) {
       if (inMap(x, y)) G.buildBlock[idx(x, y)] = value ? b.id : 0;
@@ -200,6 +205,8 @@
     const rng = mulberry32(hashStr(scene.id) ^ 0x5bd1e995);
     const blocked = new Uint8Array(MAP_W * MAP_H);
     const waterRects = (scene.water || []).map(([x, y, w, h]) => ({ x, y, w, h }));
+    const water = new Uint8Array(MAP_W * MAP_H);
+    for (const r of waterRects) for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) if (inMap(x, y)) water[idx(x, y)] = 1;
     const roadRects = (scene.road || []).map(([x, y, w, h]) => ({ x, y, w, h }));
     const landmark = scene.landmark;
     const oreAreas = scene.ore.map(([x, y]) => ({ x, y }));
@@ -296,7 +303,17 @@
     const mm = document.createElement('canvas'); mm.width = 176; mm.height = 126;
     const mc = mm.getContext('2d'); mc.drawImage(cv, 0, 0, 176, 126);
     mc.fillStyle = 'rgba(4,10,12,0.18)'; mc.fillRect(0, 0, 176, 126);
-    return { blocked, props, trees, terrain: cv, minimapBase: mm, waterRects, roadRects, landmark };
+    // shoreline segments for animated surf
+    const shore = [];
+    for (let ty = 0; ty < MAP_H; ty++) for (let tx = 0; tx < MAP_W; tx++) {
+      if (!water[idx(tx, ty)]) continue;
+      const px = tx * TILE, py = ty * TILE;
+      if (!isWaterTile(tx, ty - 1)) shore.push([px, py, px + TILE, py]);
+      if (!isWaterTile(tx, ty + 1)) shore.push([px, py + TILE, px + TILE, py + TILE]);
+      if (!isWaterTile(tx - 1, ty)) shore.push([px, py, px, py + TILE]);
+      if (!isWaterTile(tx + 1, ty)) shore.push([px + TILE, py, px + TILE, py + TILE]);
+    }
+    return { blocked, props, trees, terrain: cv, minimapBase: mm, waterRects, roadRects, landmark, water, shore };
   }
 
   function drawBasePads(c, th, scene) {
@@ -603,13 +620,58 @@
     }
     return null;
   }
-  function findPath(x0, y0, x1, y1) {
+  function nearestWater(tx, ty, maxR = 14) {
+    if (isOpenWater(tx, ty)) return { tx, ty };
+    for (let r = 1; r <= maxR; r++) {
+      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+        const nx = tx + dx, ny = ty + dy;
+        if (isOpenWater(nx, ny)) return { tx: nx, ty: ny };
+      }
+    }
+    return null;
+  }
+  function nearestWaterWorld(x, y, maxR = 30) {
+    const t = nearestWater(Math.floor(x / TILE), Math.floor(y / TILE), maxR);
+    return t ? { x: t.tx * TILE + TILE / 2, y: t.ty * TILE + TILE / 2 } : null;
+  }
+  function reachableWaterGoal(stx, sty, gtx, gty) {
+    if (!isOpenWater(stx, sty)) return null;
+    const seen = new Uint8Array(MAP_W * MAP_H);
+    const q = [idx(stx, sty)]; seen[idx(stx, sty)] = 1;
+    const gx = gtx * TILE + TILE / 2, gy = gty * TILE + TILE / 2;
+    let best = { tx: stx, ty: sty }, bestD = Math.hypot(stx * TILE + TILE / 2 - gx, sty * TILE + TILE / 2 - gy);
+    let head = 0;
+    while (head < q.length) {
+      const cur = q[head++];
+      const cx = cur % MAP_W, cy = (cur / MAP_W) | 0;
+      const d = Math.hypot(cx * TILE + TILE / 2 - gx, cy * TILE + TILE / 2 - gy);
+      if (d < bestD - 0.001) { bestD = d; best = { tx: cx, ty: cy }; }
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = cx + dx, ny = cy + dy, ni = idx(nx, ny);
+        if (!inMap(nx, ny) || seen[ni] || !isOpenWater(nx, ny)) continue;
+        seen[ni] = 1; q.push(ni);
+      }
+    }
+    return best;
+  }
+  function findPath(x0, y0, x1, y1, mode = 'land') {
     x0 = clamp(x0, 2, WORLD_W - 2); y0 = clamp(y0, 2, WORLD_H - 2); x1 = clamp(x1, 2, WORLD_W - 2); y1 = clamp(y1, 2, WORLD_H - 2);
+    const isPass = mode === 'water' ? isOpenWater : isWalkable;
+    const nearPass = mode === 'water' ? nearestWater : nearestWalkable;
     let s = { tx: Math.floor(x0 / TILE), ty: Math.floor(y0 / TILE) };
     const e = { tx: Math.floor(x1 / TILE), ty: Math.floor(y1 / TILE) };
-    const goalIsOpen = isWalkable(e.tx, e.ty);
-    if (!isWalkable(s.tx, s.ty)) s = nearestWalkable(s.tx, s.ty, 6) || s;
-    const goal = goalIsOpen ? e : (nearestWalkable(e.tx, e.ty, 10) || null);
+    let goalIsOpen = isPass(e.tx, e.ty);
+    if (!isPass(s.tx, s.ty)) s = nearPass(s.tx, s.ty, mode === 'water' ? 20 : 6) || s;
+    let goal;
+    if (mode === 'water') {
+      const g2 = reachableWaterGoal(s.tx, s.ty, e.tx, e.ty);
+      if (!g2) return [];
+      goal = { tx: g2.tx, ty: g2.ty };
+      goalIsOpen = isPass(e.tx, e.ty) && g2.tx === e.tx && g2.ty === e.ty;
+    } else {
+      goal = goalIsOpen ? e : (nearPass(e.tx, e.ty, 10) || null);
+    }
     if (!goal) return [];
     const start = s, target = goal;
     if (start.tx === target.tx && start.ty === target.ty) {
@@ -633,7 +695,7 @@
       const cx = cur.i % MAP_W, cy = (cur.i / MAP_W) | 0;
       for (const [dx, dy] of dirs) {
         const nx = cx + dx, ny = cy + dy;
-        if (!isWalkable(nx, ny)) continue;
+        if (!isPass(nx, ny)) continue;
         const ni = idx(nx, ny);
         if (closed[ni]) continue;
         const ng = gScore[cur.i] + 1;
@@ -666,8 +728,10 @@
   function baseRectFor(owner) { return BASE_ANCHOR[owner]; }
   function layoutFor(owner, type, index) {
     const anchor = BASE_ANCHOR[owner];
-    const list = BASE_LAYOUT[type];
-    if (!list) return null;
+    const raw = BASE_LAYOUT[type];
+    if (!raw) return null;
+    const list = Array.isArray(raw) ? raw : (raw[owner] || []);
+    if (!list.length) return null;
     const off = list[index % list.length];
     return { tx: anchor.x + off.x, ty: anchor.y + off.y, w: off.w, h: off.h };
   }
@@ -760,7 +824,7 @@
       angle: opts.angle || 0, seed: Math.random(),
     };
     G.effects.push(e);
-    if (G.effects.length > 280) G.effects.splice(0, G.effects.length - 280);
+    if (G.effects.length > 460) G.effects.splice(0, G.effects.length - 460);
     return e;
   }
   function addDecal(x, y, r) {
@@ -770,14 +834,25 @@
   function addBoom(x, y, r, big) {
     addEffect('boom', x, y, { r: r * 0.25, r1: r, life: big ? 0.78 : 0.46, maxLife: big ? 0.78 : 0.46, color: big ? '#ffd08a' : '#ffc47a' });
     addEffect('glow', x, y, { r: r * (big ? 0.95 : 0.6), life: big ? 0.42 : 0.26, maxLife: big ? 0.42 : 0.26, color: big ? '#fff0c8' : '#ffe3ae' });
+    addEffect('flash', x, y, { r: r * (big ? 0.85 : 0.55), life: 0.14, maxLife: 0.14, color: '#fff4d6' });
+    addEffect('shockwave', x, y, { r: r * 0.3, r1: r * (big ? 1.75 : 1.35), life: 0.34, maxLife: 0.34, color: big ? '#ffe1aa' : '#ffd49a' });
     if (big) addEffect('boom', x + rand(-r * 0.4, r * 0.4), y + rand(-r * 0.4, r * 0.4), { r: r * 0.2, r1: r * 0.7, life: 0.65, maxLife: 0.65, color: '#ff9a5a' });
-    const puffs = big ? 5 : 2;
-    for (let i = 0; i < puffs; i++) addEffect('smoke', x + rand(-r * 0.5, r * 0.5), y + rand(-r * 0.5, r * 0.4), { r: r * rand(0.18, 0.34), life: rand(0.8, 1.4), maxLife: 1.4, color: '#383732', vx: rand(-9, 9), vy: rand(-22, -6) });
-    const bits = big ? 8 : 3;
-    for (let i = 0; i < bits; i++) addEffect('debris', x, y, { life: rand(0.35, 0.8), maxLife: 0.8, color: i % 2 ? '#ffcf8a' : '#ff9060', vx: rand(-95, 95), vy: rand(-95, -10), r: rand(1.2, 2.8) });
+    if (big) addEffect('glow', x + rand(-r * 0.35, r * 0.35), y + rand(-r * 0.35, r * 0.35), { r: r * 0.55, life: 0.34, maxLife: 0.34, color: '#ffb066' });
+    const puffs = big ? 6 : 2;
+    for (let i = 0; i < puffs; i++) addEffect('smoke', x + rand(-r * 0.5, r * 0.5), y + rand(-r * 0.5, r * 0.4), { r: r * rand(0.18, 0.36), life: rand(0.8, 1.5), maxLife: 1.5, color: i % 3 === 0 ? '#54483a' : '#383732', vx: rand(-9, 9), vy: rand(-26, -7) });
+    const bits = big ? 11 : 4;
+    for (let i = 0; i < bits; i++) addEffect('debris', x, y, { life: rand(0.35, 0.9), maxLife: 0.9, color: i % 2 ? '#ffcf8a' : '#ff9060', vx: rand(-110, 110), vy: rand(-110, -10), r: rand(1.2, 3) });
     if (big) addDecal(x, y, r * 0.78);
-    if (G.state === 'playing') G.shake = Math.max(G.shake || 0, big ? 6 : 2.2);
+    if (G.state === 'playing') G.shake = Math.max(G.shake || 0, big ? 7 : 2.4);
     A.sfx(big ? 'bigboom' : 'boom');
+  }
+  function addWaterBurst(x, y, r, big) {
+    addEffect('splash', x, y, { r, life: big ? 0.95 : 0.55, maxLife: big ? 0.95 : 0.55, color: '#cdeffc', seed: Math.random() });
+    addEffect('ring', x, y, { r: r * 0.25, r1: r * (big ? 1.65 : 1.2), life: big ? 0.8 : 0.5, maxLife: big ? 0.8 : 0.5, color: '#d9f5ff' });
+    addEffect('glow', x, y, { r: r * 0.7, life: 0.3, maxLife: 0.3, color: '#d8f5ff' });
+    for (let i = 0; i < (big ? 4 : 2); i++) addEffect('smoke', x + rand(-r * 0.3, r * 0.3), y + rand(-r * 0.3, r * 0.3), { r: r * rand(0.16, 0.3), life: rand(0.7, 1.2), maxLife: 1.2, color: '#d5e6ec', vx: rand(-6, 6), vy: rand(-24, -10) });
+    if (G.state === 'playing') G.shake = Math.max(G.shake || 0, big ? 4.5 : 1.6);
+    A.sfx(big ? 'splash' : 'splash', { vol: big ? 0.9 : 0.5 });
   }
   function addFloatText(text, x, y, color) { addEffect('float', x, y, { text, color, life: 1.1, maxLife: 1.1, vy: -24 }); }
   function rankName(rank) { return rank >= 2 ? 'Elite' : rank >= 1 ? 'Veteran' : 'Rookie'; }
@@ -818,8 +893,17 @@
   function clearComms() { const box = $id('comms'); if (box) box.innerHTML = ''; }
   function classOf(entity) {
     if (entity.kind === 'building') return 'bld';
+    if (entity.def.flying) return 'air';
     return entity.def.role === 'Infantry' ? 'inf' : 'veh';
   }
+  function isAntiAir(def) { return !!(def && (def.antiAir || (def.weapon && def.weapon.antiAir))); }
+  function canAttackTarget(attackerDef, target) {
+    if (!attackerDef || !target) return true;
+    if (target.kind === 'building') return attackerDef.airToGround !== false;
+    if (target.def.flying) return isAntiAir(attackerDef);
+    return attackerDef.airToGround !== false;
+  }
+  function unitDomain(def) { return def.flying ? 'air' : def.naval ? 'naval' : 'land'; }
   function entityCenter(e) { return e.kind === 'building' ? { x: e.x, y: e.y } : { x: e.x, y: e.y }; }
   function edgeDist(unit, target) {
     if (target.kind === 'building') return pointToRectDist(unit.x, unit.y, target.rect);
@@ -862,15 +946,21 @@
     if (target.kind === 'unit') {
       const i = G.units.indexOf(target); if (i >= 0) G.units.splice(i, 1);
       if (target.owner === ENEMY) G.stats.kills++; else G.stats.lost++;
-      addBoom(target.x, target.y, target.radius > 12 ? 42 : 26, target.radius > 12);
+      if (target.def.naval) addWaterBurst(target.x, target.y, target.radius * 1.9, true);
+      else addBoom(target.x, target.y, target.radius > 12 ? 42 : 26, target.radius > 12);
       if (target.selected) G.selection.unitIds.delete(target.id);
     } else {
       markBuildingTiles(target, false);
       const i = G.buildings.indexOf(target); if (i >= 0) G.buildings.splice(i, 1);
       if (target.selected) target.selected = false;
       if (G.selection.buildingId === target.id) G.selection.buildingId = null;
-      addBoom(target.x, target.y, Math.max(46, target.w * 0.48), true);
-      addBoom(target.x + rand(-20, 20), target.y + rand(-16, 16), 40, false);
+      if (target.def.waterOnly) {
+        addWaterBurst(target.x, target.y, Math.max(52, target.w * 0.55), true);
+        addBoom(target.x + rand(-10, 10), target.y, 40, true);
+      } else {
+        addBoom(target.x, target.y, Math.max(46, target.w * 0.48), true);
+        addBoom(target.x + rand(-20, 20), target.y + rand(-16, 16), 40, false);
+      }
       if (target.owner === ENEMY) G.stats.kills++; else G.stats.lost++;
       if (target.type === 'relay' && G.scene.objectiveType === 'relays') {
         const alive = G.buildings.filter((b) => b.owner === ENEMY && b.type === 'relay' && !b.dead).length;
@@ -952,16 +1042,26 @@
     }
     return { produced, used, low: used > produced };
   }
-  function unitCategory(type) { return UNITS[type].role === 'Infantry' ? 'infantry' : 'vehicles'; }
+  const PRODUCTION_CATEGORIES = ['infantry', 'vehicles', 'naval', 'air'];
+  const PRODUCER_TYPE = { infantry: 'barracks', vehicles: 'factory', naval: 'drydock', air: 'airbase' };
+  const PRODUCER_LABEL = { infantry: 'NEED BARRACKS', vehicles: 'NEED WAR FACTORY', naval: 'NEED DRYDOCK', air: 'NEED AIRFIELD' };
+  function unitCategory(type) {
+    const role = UNITS[type].role;
+    if (role === 'Infantry') return 'infantry';
+    if (role === 'Navy') return 'naval';
+    if (role === 'Air') return 'air';
+    return 'vehicles';
+  }
   function producerFor(category) {
-    const type = category === 'infantry' ? 'barracks' : 'factory';
+    const type = PRODUCER_TYPE[category] || 'factory';
     return G.buildings.find((b) => b.owner === PLAYER && b.type === type && b.completed && !b.dead) || null;
   }
   function unitLockReason(type) {
     const def = UNITS[type];
     const missing = missingRequirements(PLAYER, def.req);
     if (missing.length) return `NEED ${missing.map((r) => BUILDINGS[r].name.toUpperCase()).join(' + ')}`;
-    if (!producerFor(unitCategory(type))) return unitCategory(type) === 'infantry' ? 'NEED BARRACKS' : 'NEED WAR FACTORY';
+    const cat = unitCategory(type);
+    if (!producerFor(cat)) return PRODUCER_LABEL[cat];
     return '';
   }
   function structureLockReason(type) {
@@ -988,9 +1088,11 @@
     if (!ignoreCost && G.credits < def.cost) return { ok: false, reason: 'Not enough credits' };
     const size = def.size;
     if (tx < 0 || ty < 0 || tx + size > MAP_W || ty + size > MAP_H) return { ok: false, reason: 'Place it inside the map' };
+    const waterOnly = !!def.waterOnly;
     for (let y = ty; y < ty + size; y++) for (let x = tx; x < tx + size; x++) {
-      if (!isWalkable(x, y)) return { ok: false, reason: 'Blocked ground / building' };
-      if (isBaseClearTile(x, y, 0) && false) { /* base clear is fine */ }
+      if (waterOnly) {
+        if (!isOpenWater(x, y)) return { ok: false, reason: 'Place on open water' };
+      } else if (!isWalkable(x, y)) return { ok: false, reason: 'Blocked ground / building' };
     }
     const rect = { x: tx * TILE, y: ty * TILE, w: size * TILE, h: size * TILE };
     for (const o of G.ore) {
@@ -998,7 +1100,7 @@
       if (pointToRectDist(o.x, o.y, { x: rect.x - 12, y: rect.y - 12, w: rect.w + 24, h: rect.h + 24 }) <= ORE_RADIUS * TILE * 0.7) return { ok: false, reason: 'Ore field in the way' };
     }
     for (const u of G.units) {
-      if (u.dead) continue;
+      if (u.dead || u.def.flying) continue;
       if (u.x > rect.x - 8 && u.x < rect.x + rect.w + 8 && u.y > rect.y - 8 && u.y < rect.y + rect.h + 8) return { ok: false, reason: 'Move units off the site' };
     }
     // must be near an existing completed player building
@@ -1087,10 +1189,11 @@
       }
     }
   }
+  function isRallyBuilding(type) { return type === 'barracks' || type === 'factory' || type === 'drydock' || type === 'airbase'; }
   function setRallyPoint(b, x, y) {
-    if (!b || b.owner !== PLAYER || !(b.type === 'barracks' || b.type === 'factory')) return false;
-    const t = nearestWalkable(Math.floor(x / TILE), Math.floor(y / TILE), 8);
-    if (!t) { showToast('Cannot place a rally point there', 'warn', 1500); A.sfx('deny'); return false; }
+    if (!b || b.owner !== PLAYER || !isRallyBuilding(b.type)) return false;
+    const t = b.type === 'drydock' ? nearestWater(Math.floor(x / TILE), Math.floor(y / TILE), 12) : nearestWalkable(Math.floor(x / TILE), Math.floor(y / TILE), 8);
+    if (!t) { showToast(b.type === 'drydock' ? 'Set a naval rally point on open water' : 'Cannot place a rally point there', 'warn', 1600); A.sfx('deny'); return false; }
     b.rallyX = t.tx * TILE + TILE / 2; b.rallyY = t.ty * TILE + TILE / 2;
     addEffect('spark', b.rallyX, b.rallyY, { life: 0.4, color: '#ffe2a1', r: 4, r1: 18 });
     A.sfx('select');
@@ -1138,15 +1241,49 @@
     updateItemStates();
     return true;
   }
+  function findFreeWaterSpotNear(x, y, radius = 16, extra = 4, maxR = 10, ignore = null) {
+    const tx0 = Math.floor(x / TILE), ty0 = Math.floor(y / TILE);
+    for (let r = 0; r <= maxR; r++) {
+      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+        const tx = tx0 + dx, ty = ty0 + dy;
+        if (!isOpenWater(tx, ty)) continue;
+        const cx = tx * TILE + TILE / 2, cy = ty * TILE + TILE / 2;
+        let blocked = false;
+        for (const u of G.units) { if (u.dead || u === ignore || u.def.flying) continue; if (dist(cx, cy, u.x, u.y) < radius + u.radius + extra) { blocked = true; break; } }
+        if (!blocked) return { x: cx, y: cy };
+      }
+    }
+    return null;
+  }
   function spawnProducedUnit(type, producer) {
     const def = UNITS[type];
+    const custom = producer && producer.rallyX != null;
+    if (def.naval) {
+      let spot = producer ? findFreeWaterSpotNear(producer.x, producer.y, def.radius, 5, 9) : null;
+      if (!spot) spot = nearestWaterWorld(producer ? producer.x : playerRally().x, producer ? producer.y : playerRally().y, 30);
+      if (!spot) return null;
+      const u = spawnUnit(type, PLAYER, spot.x, spot.y, { angle: -Math.PI / 2 });
+      if (custom && isOpenWaterWorld(producer.rallyX, producer.rallyY)) {
+        const dest = findFreeWaterSpotNear(producer.rallyX + rand(-24, 24), producer.rallyY + rand(-18, 18), def.radius, 4, 6) || { x: producer.rallyX, y: producer.rallyY };
+        u.order = { type: 'move', x: dest.x, y: dest.y };
+      }
+      return u;
+    }
+    if (def.flying) {
+      const bx = producer ? producer.x : playerRally().x, by = producer ? producer.y : playerRally().y;
+      const spot = { x: clamp(bx + rand(-26, 26), 40, WORLD_W - 40), y: clamp(by - 46 - rand(0, 22), 40, WORLD_H - 40) };
+      const u = spawnUnit(type, PLAYER, spot.x, spot.y, { angle: -Math.PI / 2 });
+      const rally = custom ? { x: producer.rallyX, y: producer.rallyY } : { x: bx, y: by - 72 };
+      u.order = { type: 'move', x: clamp(rally.x + rand(-26, 26), 30, WORLD_W - 30), y: clamp(rally.y + rand(-16, 16), 30, WORLD_H - 30) };
+      return u;
+    }
     let spot = null;
     if (producer) spot = findFreeSpotOnFootprint(producer.x, producer.y + producer.h * 0.4, def.radius, 6, 12);
     if (!spot) spot = findFreeSpotNear(playerRally().x, playerRally().y, def.radius, 6, 14);
     if (!spot) spot = { x: producer.x, y: producer.y + producer.h * 0.6 };
     const u = spawnUnit(type, PLAYER, spot.x, spot.y, { angle: -Math.PI / 2 });
     // Fresh units walk to their producer's rally point (or the base-front default) so armies form up.
-    const custom = producer && producer.rallyX != null;
     const rally = custom ? { x: producer.rallyX, y: producer.rallyY } : playerRally();
     const rx = rally.x + (custom ? rand(-22, 22) : rand(-58, 58)), ry = rally.y + (custom ? rand(-16, 16) : rand(-22, 22));
     const dest = findFreeSpotNear(rx, ry, def.radius, 5, 8) || { x: rally.x, y: rally.y };
@@ -1154,7 +1291,7 @@
     return u;
   }
   function updateProduction(dt) {
-    for (const cat of ['infantry', 'vehicles']) {
+    for (const cat of PRODUCTION_CATEGORIES) {
       const q = G.prod[cat];
       if (!q.queue.length) { q.progress = 0; continue; }
       const producer = producerFor(cat);
@@ -1168,6 +1305,7 @@
         q.queue.shift();
         const u = spawnProducedUnit(item.type, producer);
         G.stats.built++;
+        if (producer) addEffect('ring', producer.x, producer.y, { r: 14, r1: Math.max(producer.w, 60) * 0.75, life: 0.55, maxLife: 0.55, color: '#bfe9ff' });
         A.sfx('ready');
         if (u && G.scene.id === 'bay' && G.stats.built === 1) showToast('First unit ready — press F to select your army', '', 2200);
         if (q.queue.length) { /* loop next frame */ }
@@ -1183,6 +1321,17 @@
         b.buildLeft -= dt;
         if (b.buildLeft <= 0) completeBuilding(b);
       }
+      if (b.completed) {
+        emitDamageSmoke(b, dt);
+        if (b.hp > b.maxHp * 0.42) {
+          b.fxT = (b.fxT || 0) + dt;
+          const plume = b.type === 'power' ? { col: '#dfe9ec', r: 7, iv: 0.8 } : b.type === 'refinery' ? { col: '#6d665b', r: 9, iv: 1.2 } : b.type === 'factory' ? { col: '#7a756c', r: 8, iv: 1.2 } : b.type === 'drydock' ? { col: '#d3e4ea', r: 6, iv: 1.5 } : null;
+          if (plume && b.fxT >= plume.iv) {
+            b.fxT = 0;
+            addEffect('smoke', b.x + rand(-b.w * 0.18, b.w * 0.18), b.top + rand(9, 20), { r: plume.r + rand(0, 4), life: rand(1.1, 1.8), maxLife: 1.8, color: plume.col, vx: rand(-4, 4) + 6, vy: rand(-24, -14) });
+          }
+        }
+      }
     }
   }
 
@@ -1190,32 +1339,39 @@
   // Targets, firing, projectiles
   // -------------------------------------------------------------------------
   function targetIsAlive(t) { return t && !t.dead; }
-  function nearestEnemyFor(owner, x, y, range, fromUnit) {
+  function nearestEnemyFor(owner, x, y, range, fromUnit, attackerDef) {
     let best = null, bestD = range;
     for (const u of G.units) {
       if (u.dead || u.owner === owner) continue;
+      if (attackerDef && !canAttackTarget(attackerDef, u)) continue;
       const d = Math.max(0, dist(x, y, u.x, u.y) - u.radius - (fromUnit ? fromUnit.radius : 0));
       if (d <= bestD) { bestD = d; best = u; }
     }
     for (const b of G.buildings) {
       if (b.dead || b.owner === owner) continue;
+      if (attackerDef && !canAttackTarget(attackerDef, b)) continue;
       const d = Math.max(0, pointToRectDist(x, y, b.rect) - (fromUnit ? fromUnit.radius : 0));
       if (d <= bestD) { bestD = d; best = b; }
     }
     return best;
   }
-  function nearestEnemyForUnit(u, range) { return nearestEnemyFor(u.owner, u.x, u.y, range, u); }
+  function nearestEnemyForUnit(u, range) { return nearestEnemyFor(u.owner, u.x, u.y, range, u, u.def); }
   function weaponSound(type) {
     if (type === 'rifle' || type === 'buggy') return 'rifle';
     if (type === 'rocket' || type === 'rocket_turret') return 'rocket';
     if (type === 'incinerator') return 'flame';
     if (type === 'turret') return 'rifle';
     if (type === 'arc') return 'thunder';
+    if (type === 'cutter' || type === 'destroyer') return 'naval';
+    if (type === 'kestrel') return 'airgun';
+    if (type === 'bomber') return 'bomb';
     return 'cannon';
   }
   function fireProjectile(owner, x, y, target, damage, mult, speed, splash, sourceType, sourceEntity) {
     const tc = entityCenter(target);
-    G.projectiles.push({ kind: 'projectile', owner, x, y, sx: x, sy: y, target, tx: tc.x, ty: tc.y, damage, mult, speed: speed || 500, splash: splash || 0, sourceType, sourceEntity: sourceEntity || null, life: 0, dead: false, trailT: 0 });
+    const srcAA = !!(sourceEntity && isAntiAir(sourceEntity.def));
+    G.projectiles.push({ kind: 'projectile', owner, x, y, sx: x, sy: y, target, tx: tc.x, ty: tc.y, damage, mult, speed: speed || 500, splash: splash || 0, sourceType, sourceEntity: sourceEntity || null, antiAir: srcAA, life: 0, dead: false, trailT: 0 });
+    addEffect('flash', x, y, { r: sourceType === 'siege' ? 22 : sourceType === 'destroyer' || sourceType === 'bomber' ? 18 : 12, life: 0.11, maxLife: 0.11, color: '#fff0c4' });
     A.sfx(weaponSound(sourceType));
   }
   function fireUnitAt(u, target) {
@@ -1231,6 +1387,7 @@
       addEffect('beam', muzzleX, muzzleY, { x2: tc.x, y2: tc.y, width: 4.2, life: 0.24, maxLife: 0.24, color: u.owner === PLAYER ? '#a6efff' : '#ffab8c' });
       addEffect('glow', tc.x, tc.y, { r: 30, life: 0.28, maxLife: 0.28, color: u.owner === PLAYER ? '#c8f6ff' : '#ffd0b5' });
       addEffect('ring', tc.x, tc.y, { r: 8, r1: 34, life: 0.32, maxLife: 0.32, color: u.owner === PLAYER ? '#93e4ff' : '#ffb297' });
+      addEffect('flash', muzzleX, muzzleY, { r: 18, life: 0.12, maxLife: 0.12, color: '#dffbff' });
       G.shake = Math.max(G.shake || 0, 1.5);
       A.sfx('beam');
       return;
@@ -1245,12 +1402,12 @@
       const lc = entityCenter(last);
       let best = null, bestD = w.chainRange || 90;
       for (const u of G.units) {
-        if (u.dead || u.owner === b.owner || used.has(u)) continue;
+        if (u.dead || u.owner === b.owner || used.has(u) || !canAttackTarget(b.def, u)) continue;
         const d = dist(lc.x, lc.y, u.x, u.y) - u.radius;
         if (d < bestD) { bestD = d; best = u; }
       }
       for (const ob of G.buildings) {
-        if (ob.dead || ob.owner === b.owner || used.has(ob)) continue;
+        if (ob.dead || ob.owner === b.owner || used.has(ob) || !canAttackTarget(b.def, ob)) continue;
         const d = pointToRectDist(lc.x, lc.y, ob.rect);
         if (d < bestD) { bestD = d; best = ob; }
       }
@@ -1296,18 +1453,35 @@
         const impactX = p.tx, impactY = p.ty;
         if (p.splash > 0) {
           const targets = [];
-          for (const u of G.units) if (!u.dead && u.owner !== p.owner && dist(impactX, impactY, u.x, u.y) <= p.splash + u.radius) targets.push(u);
+          for (const u of G.units) {
+            if (u.dead || u.owner === p.owner) continue;
+            if (u.def.flying && !p.antiAir) continue;
+            if (dist(impactX, impactY, u.x, u.y) <= p.splash + u.radius) targets.push(u);
+          }
           for (const b of G.buildings) if (!b.dead && b.owner !== p.owner && pointToRectDist(impactX, impactY, b.rect) <= p.splash) targets.push(b);
           for (const t of targets) dealDamage(t, p.damage, p.owner, { mult: p.mult, attacker: p.sourceEntity });
-          addBoom(impactX, impactY, p.splash + 8, true);
+          if (isWaterWorld(impactX, impactY)) addWaterBurst(impactX, impactY, p.splash + 20, true);
+          else addBoom(impactX, impactY, p.splash + 8, true);
         } else {
           if (targetIsAlive(p.target)) {
+            const wasAir = !!p.target.def.flying;
             dealDamage(p.target, p.damage, p.owner, { mult: p.mult, attacker: p.sourceEntity });
             const c = entityCenter(p.target);
-            addEffect('spark', (impactX + c.x) / 2, (impactY + c.y) / 2, { life: 0.16, color: p.owner === PLAYER ? '#bfe7ff' : '#ffb0a4', r: 2, r1: 7 });
-            if (p.damage >= 25) A.sfx('boom', { vol: 0.35 });
+            if (wasAir) {
+              addEffect('flak', impactX, impactY, { life: 0.4, maxLife: 0.4, r: 16, color: '#ffd7a0', seed: Math.random() });
+              addEffect('glow', impactX, impactY, { life: 0.2, maxLife: 0.2, r: 24, color: '#fff0c4' });
+              if (p.damage >= 20) A.sfx('flak', { vol: 0.3 });
+            } else if (isWaterWorld(impactX, impactY)) {
+              addEffect('splash', impactX, impactY, { r: 18, life: 0.4, maxLife: 0.4, color: '#cdeffc', seed: Math.random() });
+              addEffect('spark', (impactX + c.x) / 2, (impactY + c.y) / 2, { life: 0.16, color: p.owner === PLAYER ? '#bfe7ff' : '#ffb0a4', r: 2, r1: 7 });
+              if (p.damage >= 25) A.sfx('boom', { vol: 0.3 });
+            } else {
+              addEffect('spark', (impactX + c.x) / 2, (impactY + c.y) / 2, { life: 0.16, color: p.owner === PLAYER ? '#bfe7ff' : '#ffb0a4', r: 2, r1: 7 });
+              if (p.damage >= 25) A.sfx('boom', { vol: 0.35 });
+            }
           } else {
-            addEffect('spark', impactX, impactY, { life: 0.14, color: '#ffd9a0', r: 1, r1: 5 });
+            if (isWaterWorld(impactX, impactY)) addEffect('splash', impactX, impactY, { r: 14, life: 0.38, maxLife: 0.38, color: '#cdeffc', seed: Math.random() });
+            else addEffect('spark', impactX, impactY, { life: 0.14, color: '#ffd9a0', r: 1, r1: 5 });
           }
         }
       } else {
@@ -1329,7 +1503,7 @@
       if (b.cd > 0) b.cd -= dt;
       if (b.cd > 0) continue;
       const w = b.def.weapon;
-      const t = nearestEnemyFor(b.owner, b.x, b.y, w.range + b.w * 0.25, null);
+      const t = nearestEnemyFor(b.owner, b.x, b.y, w.range + b.w * 0.25, null, b.def);
       if (t) fireBuildingAt(b, t);
     }
   }
@@ -1343,15 +1517,25 @@
     u.order = order; u.engage = order.type === 'attack' ? order.target : null; clearPath(u);
   }
   function moveUnitTo(u, tx, ty, dt) {
+    const step = u.def.speed * dt * ((u.rank || 0) >= 2 ? 1.1 : 1);
+    if (u.def.flying) {
+      const dx = tx - u.x, dy = ty - u.y, d = Math.hypot(dx, dy);
+      if (d <= Math.max(step, 8)) return true;
+      u.x += dx / d * step; u.y += dy / d * step;
+      u.angle = Math.atan2(dy, dx);
+      u.x = clamp(u.x, 20, WORLD_W - 20); u.y = clamp(u.y, 20, WORLD_H - 20);
+      return false;
+    }
+    const mode = u.def.naval ? 'water' : 'land';
+    const isPass = mode === 'water' ? isOpenWater : isWalkable;
     const needNew = !u.path || u.pathGoalX == null || dist(tx, ty, u.pathGoalX, u.pathGoalY) > 20 || u.needsRepath;
     if (needNew) {
-      u.path = findPath(u.x, u.y, tx, ty); u.pathIndex = 0; u.pathGoalX = tx; u.pathGoalY = ty; u.needsRepath = false;
+      u.path = findPath(u.x, u.y, tx, ty, mode); u.pathIndex = 0; u.pathGoalX = tx; u.pathGoalY = ty; u.needsRepath = false;
     }
     if (!u.path || u.pathIndex >= u.path.length) return true;
     let wp = u.path[u.pathIndex];
-    if (!isWalkable(Math.floor(wp.x / TILE), Math.floor(wp.y / TILE))) { u.needsRepath = true; return false; }
+    if (!isPass(Math.floor(wp.x / TILE), Math.floor(wp.y / TILE))) { u.needsRepath = true; return false; }
     const dx = wp.x - u.x, dy = wp.y - u.y, d = Math.hypot(dx, dy);
-    const step = u.def.speed * dt * ((u.rank || 0) >= 2 ? 1.1 : 1);
     if (d <= Math.max(step, 3)) {
       u.x = wp.x; u.y = wp.y; u.pathIndex++;
       if (u.pathIndex >= u.path.length) return true;
@@ -1440,11 +1624,42 @@
     }
     if (u.engage) u.engage = null;
   }
+  function emitUnitTrail(u, dt, px, py) {
+    if (u.dead) return;
+    const def = u.def;
+    if (Math.hypot(u.x - px, u.y - py) < 0.15) return;
+    u.trailT = (u.trailT || 0) + dt;
+    const interval = def.flying ? 0.07 : def.naval ? 0.09 : def.role === 'Vehicle' ? 0.15 : 0.22;
+    if (u.trailT < interval) return;
+    u.trailT = 0;
+    const back = def.flying ? 12 : u.radius * 0.75;
+    const bx = u.x - Math.cos(u.angle || 0) * back, by = u.y - Math.sin(u.angle || 0) * back;
+    if (def.flying) addEffect('smoke', bx, by, { r: rand(2.4, 3.8), life: 0.55, maxLife: 0.55, color: '#dfeaf0', vx: rand(-2, 2), vy: rand(-3, 3) });
+    else if (def.naval) addEffect('wake', bx, by, { r: u.radius * 0.65, life: 0.9, maxLife: 0.9, color: '#e1f5fc', angle: u.angle || 0 });
+    else if (def.role === 'Vehicle') addEffect('dust', bx, by + 4, { r: u.radius * 0.48, life: 0.55, maxLife: 0.55, color: G.scene.id === 'moscow' ? '#e8eef5' : '#b9ab8f', vx: rand(-5, 5), vy: rand(-3, 2) });
+  }
+  function emitDamageSmoke(e, dt) {
+    if (!e || e.dead) return;
+    const frac = clamp(e.hp / Math.max(1, e.maxHp), 0, 1);
+    if (frac >= 0.42 || frac <= 0) { e.smokeT = 0; return; }
+    e.smokeT = (e.smokeT || 0) + dt;
+    const interval = 0.22 + frac * 0.26;
+    if (e.smokeT < interval) return;
+    e.smokeT = 0;
+    const spread = e.kind === 'building' ? Math.min(e.w, e.h) * 0.28 : e.radius * 0.45;
+    const baseR = e.kind === 'building' ? 10 : 4.5;
+    addEffect('smoke', e.x + rand(-spread, spread), e.y + rand(-spread, spread * 0.6), { r: baseR + frac * 8 + rand(0, 5), life: rand(0.9, 1.6), maxLife: 1.6, color: frac < 0.18 ? '#2a2622' : '#3a3732', vx: rand(-7, 7), vy: rand(-22, -8) });
+    if (Math.random() < 0.24) addEffect('glow', e.x + rand(-spread, spread), e.y + rand(-spread, spread * 0.5), { r: 9 + rand(0, 6), life: 0.25, maxLife: 0.25, color: '#ff9a52' });
+  }
   function updateUnits(dt) {
     for (const u of G.units.slice()) {
       if (u.dead) continue;
+      const px = u.x, py = u.y;
       if (u.def.support) updateHarvester(u, dt);
       else updateCombatUnit(u, dt);
+      if (u.dead) continue;
+      emitUnitTrail(u, dt, px, py);
+      emitDamageSmoke(u, dt);
     }
   }
 
@@ -1524,51 +1739,103 @@
   function enemyRally() { const a = BASE_ANCHOR[ENEMY]; return { x: (a.x + 4.6) * TILE, y: (a.y + 9.3) * TILE }; }
   function playerHq() { return G.buildings.find((b) => b.owner === PLAYER && b.type === 'hq' && !b.dead); }
   function enemyHq() { return G.buildings.find((b) => b.owner === ENEMY && b.type === 'hq' && !b.dead); }
-  function spawnEnemyGuards() {
-    const defs = G.scene.enemyUnits || [];
-    const rally = enemyRally();
-    for (let i = 0; i < defs.length; i++) {
-      const def = UNITS[defs[i]];
-      const angle = (i / Math.max(1, defs.length)) * TAU;
-      const spot = findFreeSpotNear(rally.x + Math.cos(angle) * 46, rally.y + Math.sin(angle) * 40, def.radius, 6, 16);
+  function ownerBaseCenter(owner) {
+    const hq = G.buildings.find((b) => b.owner === owner && b.type === 'hq' && !b.dead);
+    if (hq) return { x: hq.x, y: hq.y };
+    const a = BASE_ANCHOR[owner];
+    return { x: (a.x + 6) * TILE, y: (a.y + 6) * TILE };
+  }
+  function ownerNavalAnchor(owner) {
+    const dry = G.buildings.find((b) => b.owner === owner && b.type === 'drydock' && b.completed && !b.dead);
+    if (dry) return { x: dry.x, y: dry.y, dry: true };
+    const b = ownerBaseCenter(owner);
+    return nearestWaterWorld(b.x, b.y, 40) || { x: b.x, y: b.y, dry: false };
+  }
+  function ownerAirAnchor(owner) {
+    const air = G.buildings.find((b) => b.owner === owner && b.type === 'airbase' && b.completed && !b.dead);
+    if (air) return { x: air.x, y: air.y - 6, air: true };
+    const b = ownerBaseCenter(owner);
+    return { x: b.x, y: b.y - 6, air: false };
+  }
+  function spawnStartingUnits(owner, defs) {
+    const out = [];
+    const ground = defs.filter((t) => UNITS[t] && !UNITS[t].flying && !UNITS[t].naval);
+    const special = defs.filter((t) => UNITS[t] && (UNITS[t].flying || UNITS[t].naval));
+    const rally = owner === PLAYER ? playerRally() : enemyRally();
+    for (let i = 0; i < ground.length; i++) {
+      const def = UNITS[ground[i]];
+      const angle = owner === PLAYER ? (i / Math.max(1, ground.length)) * TAU - Math.PI / 2 : (i / Math.max(1, ground.length)) * TAU;
+      const spot = findFreeSpotNear(
+        rally.x + Math.cos(angle) * (owner === PLAYER ? 38 : 46),
+        rally.y + Math.sin(angle) * (owner === PLAYER ? 28 : 40),
+        def.radius, owner === PLAYER ? 5 : 6, owner === PLAYER ? 14 : 16);
       if (!spot) continue;
-      const u = spawnUnit(defs[i], ENEMY, spot.x, spot.y, { angle: Math.PI });
-      u.order = { type: 'guard', x: spot.x, y: spot.y, leash: 300 };
+      out.push(spawnUnit(ground[i], owner, spot.x, spot.y, { angle: owner === PLAYER ? -Math.PI / 2 : Math.PI }));
     }
+    for (let j = 0; j < special.length; j++) {
+      const def = UNITS[special[j]];
+      const angle = (j / Math.max(1, special.length)) * TAU + (owner === PLAYER ? -Math.PI / 2 : Math.PI / 2);
+      let spot = null;
+      if (def.naval) {
+        const n = ownerNavalAnchor(owner);
+        spot = findFreeWaterSpotNear(n.x + (n.dry ? rand(-30, 30) : 0), n.y + (n.dry ? rand(-20, 20) : 0), def.radius, 5, 8);
+        if (!spot) spot = nearestWaterWorld(n.x, n.y, 30);
+      } else {
+        const a = ownerAirAnchor(owner);
+        spot = { x: clamp(a.x + Math.cos(angle) * (a.air ? 26 : 44), 30, WORLD_W - 30), y: clamp(a.y - 24 + Math.sin(angle) * 14, 30, WORLD_H - 30) };
+      }
+      if (!spot) continue;
+      out.push(spawnUnit(special[j], owner, spot.x, spot.y, { angle: owner === PLAYER ? -Math.PI / 2 : Math.PI }));
+    }
+    return out;
+  }
+  function spawnEnemyGuards() {
+    const units = spawnStartingUnits(ENEMY, G.scene.enemyUnits || []);
+    for (const u of units) u.order = { type: 'guard', x: u.x, y: u.y, leash: u.def.flying ? 340 : 300 };
   }
   function spawnPlayerArmy() {
-    const defs = G.scene.playerUnits || [];
-    const rally = playerRally();
-    for (let i = 0; i < defs.length; i++) {
-      const def = UNITS[defs[i]];
-      const angle = (i / Math.max(1, defs.length)) * TAU - Math.PI / 2;
-      const spot = findFreeSpotNear(rally.x + Math.cos(angle) * 38, rally.y + Math.sin(angle) * 28, def.radius, 5, 14);
-      if (!spot) continue;
-      spawnUnit(defs[i], PLAYER, spot.x, spot.y, { angle: -Math.PI / 2 });
-    }
+    spawnStartingUnits(PLAYER, G.scene.playerUnits || []);
   }
   function spawnWave(wave) {
     const hq = playerHq();
     if (!hq) return;
     const rally = enemyRally();
-    let spawned = 0;
+    let spawned = 0, airCount = 0, seaCount = 0;
     for (const [type, count] of Object.entries(wave.units)) {
+      const def = UNITS[type];
+      if (!def) continue;
       for (let i = 0; i < count; i++) {
-        const def = UNITS[type];
-        const spot = findFreeSpotNear(rally.x + rand(-64, 64), rally.y + rand(-42, 42), def.radius, 7, 16);
+        let spot = null;
+        if (def.flying) {
+          const a = ownerAirAnchor(ENEMY);
+          spot = { x: clamp(a.x + rand(-36, 36), 30, WORLD_W - 30), y: clamp(a.y - 30 - rand(0, 26), 30, WORLD_H - 30) };
+        } else if (def.naval) {
+          const n = ownerNavalAnchor(ENEMY);
+          spot = findFreeWaterSpotNear(n.x + rand(-34, 34), n.y + rand(-24, 24), def.radius, 5, n.dry ? 8 : 14);
+          if (!spot) spot = nearestWaterWorld(n.x, n.y, 35);
+        } else {
+          spot = findFreeSpotNear(rally.x + rand(-64, 64), rally.y + rand(-42, 42), def.radius, 7, 16);
+        }
         if (!spot) continue;
         const u = spawnUnit(type, ENEMY, spot.x, spot.y, { angle: Math.PI });
         setOrder(u, { type: 'attackMove', x: hq.x, y: hq.y });
         spawned++;
+        if (def.flying) airCount++; else if (def.naval) seaCount++;
       }
     }
-    if (spawned) { const label = wave.index === 0 ? 'Crimson probe inbound' : 'Crimson assault wave inbound'; showToast(`INBOUND · ${label} — ${spawned} hostiles`, 'warn', 2600); A.sfx('wave'); }
+    if (spawned) {
+      let label = wave.index === 0 ? 'Crimson probe inbound' : 'Crimson assault wave inbound';
+      if (airCount && seaCount) label = 'Crimson air and sea raid inbound';
+      else if (airCount) label = 'Crimson air raid inbound';
+      else if (seaCount) label = 'Crimson flotilla inbound';
+      showToast(`INBOUND · ${label} — ${spawned} hostiles`, 'warn', 2800); A.sfx('wave');
+    }
   }
   function queueEnemyWaves() {
     G.waves = (G.scene.enemyWaves || []).map((w, i) => ({ at: w.at, units: w.units, index: i, done: false }));
   }
   function updateWaves() {
-    const hasProd = G.buildings.some((b) => b.owner === ENEMY && b.completed && !b.dead && (b.type === 'barracks' || b.type === 'factory'));
+    const hasProd = G.buildings.some((b) => b.owner === ENEMY && b.completed && !b.dead && (b.type === 'barracks' || b.type === 'factory' || b.type === 'drydock' || b.type === 'airbase'));
     for (const w of G.waves) {
       if (w.done || G.time < w.at) continue;
       w.done = true;
@@ -1714,9 +1981,15 @@
     const kind = scene.theme.weather;
     G.weather = [];
     if (kind === 'none') return;
-    const n = kind === 'snow' ? 120 : 46;
+    const n = kind === 'snow' ? 120 : kind === 'rain' ? 170 : 46;
     for (let i = 0; i < n; i++) {
-      G.weather.push({ x: Math.random() * VIEW_W, y: Math.random() * VIEW_H, vy: kind === 'snow' ? 22 + Math.random() * 40 : 26 + Math.random() * 30, vx: kind === 'snow' ? -8 - Math.random() * 16 : -18 - Math.random() * 20, size: kind === 'snow' ? 1 + Math.random() * 2.2 : 3 + Math.random() * 4, ph: Math.random() * TAU, rot: Math.random() * TAU });
+      G.weather.push({
+        x: Math.random() * VIEW_W, y: Math.random() * VIEW_H,
+        vy: kind === 'snow' ? 22 + Math.random() * 40 : kind === 'rain' ? 470 + Math.random() * 240 : 26 + Math.random() * 30,
+        vx: kind === 'snow' ? -8 - Math.random() * 16 : kind === 'rain' ? -150 - Math.random() * 70 : -18 - Math.random() * 20,
+        size: kind === 'snow' ? 1 + Math.random() * 2.2 : kind === 'rain' ? 0.8 + Math.random() * 1.2 : 3 + Math.random() * 4,
+        ph: Math.random() * TAU, rot: Math.random() * TAU,
+      });
     }
   }
   function updateWeather(dt) {
@@ -1731,7 +2004,28 @@
   function drawWeather() {
     const kind = G.scene && G.scene.theme.weather;
     if (!kind) return;
-    if (kind === 'snow') {
+    if (kind === 'rain') {
+      const now = performance.now() / 1000;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(198,228,242,0.42)'; ctx.lineWidth = 1.05; ctx.lineCap = 'round';
+      for (const p of G.weather) {
+        ctx.globalAlpha = 0.22 + (p.size / 2.2) * 0.35;
+        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x + p.vx * 0.024, p.y + p.vy * 0.024); ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(214,240,248,1)';
+      for (let i = 0; i < 26; i++) {
+        const sx = (Math.sin(i * 23.7 + 1.3) * 0.5 + 0.5) * VIEW_W;
+        const sy = VIEW_H * 0.56 + (Math.sin(i * 11.3 + 0.7) * 0.5 + 0.5) * VIEW_H * 0.42;
+        const ph = (now * 0.85 + i * 0.37) % 1;
+        const rr = 2 + ph * 8;
+        ctx.globalAlpha = (1 - ph) * 0.32;
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.ellipse(sx, sy, rr, rr * 0.34, 0, 0, TAU); ctx.stroke();
+      }
+      const fl = Math.sin(now * 2.7) * Math.sin(now * 0.37 + 1.2);
+      if (fl > 0.988) { ctx.globalAlpha = Math.min(0.45, (fl - 0.988) * 40); ctx.fillStyle = '#d8e7ff'; ctx.fillRect(0, 0, VIEW_W, VIEW_H); }
+      ctx.restore();
+    } else if (kind === 'snow') {
       ctx.save();
       for (const p of G.weather) { ctx.globalAlpha = 0.4 + (p.size / 3.2) * 0.45; ctx.fillStyle = '#f4f9ff'; ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, TAU); ctx.fill(); }
       ctx.restore();
@@ -1785,6 +2079,11 @@
       for (let i = 1; i < 3; i++) { ctx.beginPath(); ctx.moveTo(x + 8, y + 8 + i * (h - 16) / 3); ctx.lineTo(x + w - 8, y + 8 + i * (h - 16) / 3); ctx.stroke(); }
       ctx.strokeStyle = '#ffe9bd'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(x + 8, y + h - 8); ctx.lineTo(x + 8 + (w - 16) * clamp(1 - b.buildLeft / Math.max(0.01, b.def.time), 0, 1), y + h - 8); ctx.stroke();
       ctx.strokeRect(x + 2, y + 2, w - 4, h - 4);
+    } else if (b.def.waterOnly) {
+      drawBuildingArt(b, team);
+      ctx.fillStyle = team.main; fillRR(ctx, x + 10, y + 8, w - 20, 3.5, 2, team.main);
+      ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.fillRect(x + 14, y + 9, Math.max(4, w * 0.22), 1.5);
+      drawTeamBadge(x + w - 18, y + 18, b.owner, 6);
     } else {
       // shadow
       ctx.fillStyle = 'rgba(0,0,0,0.34)'; fillRR(ctx, x + 7, y + 9, w - 2, h - 2, 8, 'rgba(0,0,0,0.34)');
@@ -2054,6 +2353,76 @@
         ctx.restore();
         break;
       }
+      case 'airbase': {
+        fillRR(ctx, x + 7, y + 11, w - 14, h - 17, 5, '#2b3336');
+        fillRR(ctx, x + 10, y + 14, w - 20, h - 22, 3, '#3a4245');
+        // runway centreline and threshold bars
+        ctx.fillStyle = 'rgba(236,228,200,0.78)';
+        for (let i = 0; i < 5; i++) ctx.fillRect(x + 17 + i * 13, y + 22, 7, 2);
+        ctx.fillStyle = 'rgba(243,236,214,0.55)';
+        for (let i = 0; i < 3; i++) ctx.fillRect(x + 16 + i * 20, y + h - 25, 12, 3);
+        ctx.strokeStyle = 'rgba(255,220,140,0.4)'; ctx.lineWidth = 1.3;
+        ctx.beginPath(); ctx.moveTo(x + 12, y + 36); ctx.lineTo(x + w - 12, y + 36); ctx.stroke();
+        // hangar
+        fillRR(ctx, x + 11, y + h - 43, 36, 27, 6, '#46565a');
+        fillRR(ctx, x + 13, y + h - 41, 32, 7, 3, '#627276');
+        ctx.fillStyle = '#1f292c'; fillRR(ctx, x + 17, y + h - 32, 24, 13, 2, '#1f292c');
+        ctx.strokeStyle = team.main; ctx.lineWidth = 1.8;
+        for (let i = 0; i < 4; i++) { ctx.beginPath(); ctx.moveTo(x + 18 + i * 6, y + h - 31); ctx.lineTo(x + 18 + i * 6, y + h - 20); ctx.stroke(); }
+        // control tower
+        const tx = x + w - 31, ty = y + 14;
+        fillRR(ctx, tx + 3, ty + 15, 18, 30, 3, '#303d40');
+        fillRR(ctx, tx, ty + 2, 24, 16, 4, '#526367');
+        fillRR(ctx, tx + 4, ty + 6, 16, 6, 2, '#a9e7ff');
+        ctx.fillStyle = 'rgba(255,255,255,0.4)'; ctx.fillRect(tx + 4, ty + 6, 16, 1.5);
+        ctx.strokeStyle = '#c9d3cf'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(tx + 12, ty + 2); ctx.lineTo(tx + 12, ty - 8); ctx.stroke();
+        // rotating radar dish
+        ctx.save(); ctx.translate(tx + 12, ty - 11); ctx.rotate(G.time * 1.9 + b.id);
+        ctx.strokeStyle = '#e8e2cf'; ctx.lineWidth = 2.4; ctx.beginPath(); ctx.ellipse(0, 0, 10, 4.2, 0, 0, Math.PI, true); ctx.stroke();
+        ctx.fillStyle = team.main; ctx.beginPath(); ctx.arc(0, 0, 2.2, 0, TAU); ctx.fill();
+        ctx.restore();
+        // windsock
+        const sock = Math.sin(G.time * 3.4 + b.id) * 2.2;
+        ctx.strokeStyle = '#adb9b6'; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(x + 13, y + 18); ctx.lineTo(x + 13, y + 34); ctx.stroke();
+        ctx.fillStyle = '#ff9b5c'; ctx.beginPath(); ctx.moveTo(x + 13, y + 19); ctx.lineTo(x + 26, y + 21 + sock); ctx.lineTo(x + 24, y + 28 + sock); ctx.lineTo(x + 13, y + 25); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#f7e4c0'; ctx.fillRect(x + 18, y + 21 + sock * 0.4, 2, 5);
+        // beacon
+        const bp = 0.5 + 0.5 * Math.sin(G.time * 5 + b.id);
+        ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = `rgba(255,95,80,${0.35 + bp * 0.5})`; ctx.beginPath(); ctx.arc(x + w - 11, y + 11, 3 + bp * 1.5, 0, TAU); ctx.fill(); ctx.restore();
+        break;
+      }
+      case 'drydock': {
+        // wet basin and steel rim
+        fillRR(ctx, x + 5, y + 8, w - 10, h - 14, 7, 'rgba(8,26,34,0.55)');
+        ctx.save();
+        ctx.strokeStyle = '#7d9393'; ctx.lineWidth = 5; ctx.lineJoin = 'round';
+        ctx.beginPath(); ctx.moveTo(x + 15, y + 17); ctx.lineTo(x + 15, y + h - 16); ctx.lineTo(x + w - 15, y + h - 16); ctx.lineTo(x + w - 15, y + 19); ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.moveTo(x + 15, y + 17); ctx.lineTo(x + 15, y + h - 16); ctx.lineTo(x + w - 15, y + h - 16); ctx.lineTo(x + w - 15, y + 19); ctx.stroke();
+        fillRR(ctx, x + 20, y + 22, w - 40, h - 42, 4, 'rgba(30,88,112,0.9)');
+        // ripples in the dock
+        ctx.strokeStyle = 'rgba(180,232,250,0.35)'; ctx.lineWidth = 1.2;
+        for (let i = 0; i < 3; i++) { const yy = y + 27 + i * 11 + Math.sin(G.time * 2 + i) * 2; ctx.beginPath(); ctx.moveTo(x + 26, yy); ctx.quadraticCurveTo(x + w / 2, yy - 4, x + w - 26, yy); ctx.stroke(); }
+        // ship under construction
+        ctx.fillStyle = '#5c7074'; ctx.beginPath(); ctx.moveTo(x + 27, y + h * 0.6); ctx.lineTo(x + w - 30, y + h * 0.44); ctx.lineTo(x + w - 21, y + h * 0.52); ctx.lineTo(x + w - 27, y + h * 0.66); ctx.lineTo(x + 30, y + h * 0.7); ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.3)'; ctx.lineWidth = 1.4; ctx.stroke();
+        ctx.fillStyle = team.main; ctx.fillRect(x + 34, y + h * 0.58, 22, 3);
+        // gantry crane
+        ctx.strokeStyle = '#d9c27d'; ctx.lineWidth = 3.4; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(x + 18, y + h - 20); ctx.lineTo(x + 30, y + 18); ctx.lineTo(x + w - 26, y + 18); ctx.lineTo(x + w - 14, y + h - 20); ctx.stroke();
+        ctx.strokeStyle = '#94a3a0'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(x + 30, y + 18); ctx.lineTo(x + w - 26, y + 18); ctx.moveTo(x + 36, y + 28); ctx.lineTo(x + w - 34, y + 28); ctx.stroke();
+        ctx.strokeStyle = '#e6d39a'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x + w / 2, y + 19); ctx.lineTo(x + w / 2, y + 38); ctx.stroke();
+        ctx.fillStyle = '#d6c38a'; ctx.fillRect(x + w / 2 - 4, y + 37, 8, 4);
+        // warning beacon
+        const bp = 0.5 + 0.5 * Math.sin(G.time * 4 + b.id);
+        ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = `rgba(255,205,110,${0.3 + bp * 0.45})`; ctx.beginPath(); ctx.arc(x + 30, y + 18, 3 + bp * 1.4, 0, TAU); ctx.fill(); ctx.restore();
+        // chevron markings
+        ctx.fillStyle = 'rgba(255,220,150,0.6)';
+        for (let i = 0; i < 3; i++) ctx.fillRect(x + 20 + i * 8, y + h - 14, 5, 3);
+        ctx.restore();
+        break;
+      }
       default: {
         fillRR(ctx, x + 16, y + 16, w - 32, h - 32, 4, roof2);
       }
@@ -2069,8 +2438,14 @@
       ctx.save(); ctx.strokeStyle = u.owner === PLAYER ? '#d9f0ff' : '#ffd4ca'; ctx.lineWidth = 2; ctx.shadowColor = u.owner === PLAYER ? 'rgba(120,200,255,0.75)' : 'rgba(255,120,100,0.7)'; ctx.shadowBlur = 10;
       ctx.beginPath(); ctx.ellipse(x, y + 2, u.radius * 1.75 + 4, u.radius * 1.35 + 3, 0, 0, TAU); ctx.stroke(); ctx.restore();
     }
-    // shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.beginPath(); ctx.ellipse(x + 3, y + 5, u.radius * 1.35, u.radius * 0.95, 0, 0, TAU); ctx.fill();
+    // shadow / water contact
+    if (def.flying) {
+      ctx.save(); ctx.fillStyle = 'rgba(0,0,0,0.24)'; ctx.beginPath(); ctx.ellipse(x + 18, y + 24, u.radius * 1.25, u.radius * 0.68, 0.15, 0, TAU); ctx.fill(); ctx.restore();
+    } else if (def.naval) {
+      ctx.save(); ctx.fillStyle = 'rgba(4,18,26,0.36)'; ctx.beginPath(); ctx.ellipse(x + 2, y + 5, u.radius * 1.5, u.radius * 0.78, u.angle || 0, 0, TAU); ctx.fill(); ctx.restore();
+    } else {
+      ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.beginPath(); ctx.ellipse(x + 3, y + 5, u.radius * 1.35, u.radius * 0.95, 0, 0, TAU); ctx.fill();
+    }
     ctx.save(); ctx.translate(x, y); ctx.rotate(u.angle || 0); ctx.scale(1.12, 1.12);
     const flash = u.flash > 0;
     if (u.type === 'rifle' || u.type === 'rocket') {
@@ -2138,6 +2513,74 @@
       ctx.fillStyle = '#a85a3c'; fillRR(ctx, -11, -5, 5, 10, 2, '#a85a3c'); ctx.fillStyle = '#e0a36c'; ctx.fillRect(-10, -3, 3, 2); ctx.fillRect(-10, 1, 3, 2);
       ctx.fillStyle = '#2a3134'; ctx.fillRect(2, -2, 15, 4); ctx.fillStyle = '#ffb066'; ctx.beginPath(); ctx.arc(18, 0, 2.6, 0, TAU); ctx.fill();
       if (u.muzzle > 0) { ctx.fillStyle = 'rgba(255,170,90,0.9)'; ctx.beginPath(); ctx.moveTo(18, 0); ctx.lineTo(32, -7); ctx.lineTo(27, 0); ctx.lineTo(32, 7); ctx.closePath(); ctx.fill(); }
+    } else if (u.type === 'cutter') {
+      ctx.fillStyle = flash ? '#fff6dc' : '#25383f';
+      ctx.beginPath(); ctx.moveTo(-21, 0); ctx.lineTo(-13, -8); ctx.lineTo(10, -7); ctx.lineTo(21, -2.5); ctx.lineTo(24, 0); ctx.lineTo(21, 2.5); ctx.lineTo(10, 7); ctx.lineTo(-13, 8); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.beginPath(); ctx.moveTo(-15, -5); ctx.lineTo(11, -4.4); ctx.lineTo(17, -1.8); ctx.lineTo(-15, -2.3); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#6d8386'; fillRR(ctx, -12, -5.4, 23, 10.8, 3, '#6d8386');
+      ctx.fillStyle = team.main; fillRR(ctx, -9, -1.3, 17, 2.6, 1.2, team.main);
+      fillRR(ctx, -8, -6.4, 11, 12.8, 3, '#394a4e'); fillRR(ctx, -5, -4.1, 6, 8.2, 2, team.dark);
+      ctx.fillStyle = '#283437'; ctx.beginPath(); ctx.arc(8, 0, 4.3, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#b0bdb9'; ctx.fillRect(10, -1.4, 13, 2.8);
+      ctx.fillStyle = '#ffe6a6'; ctx.beginPath(); ctx.arc(-14, 0, 1.6, 0, TAU); ctx.fill();
+      if (u.muzzle > 0) { ctx.fillStyle = 'rgba(255,228,160,0.95)'; ctx.beginPath(); ctx.moveTo(23, 0); ctx.lineTo(34, -5); ctx.lineTo(30, 0); ctx.lineTo(34, 5); ctx.closePath(); ctx.fill(); }
+    } else if (u.type === 'destroyer') {
+      ctx.fillStyle = flash ? '#fff6dc' : '#22343c';
+      ctx.beginPath(); ctx.moveTo(-32, 0); ctx.lineTo(-22, -11); ctx.lineTo(12, -10); ctx.lineTo(29, -4); ctx.lineTo(35, 0); ctx.lineTo(29, 4); ctx.lineTo(12, 10); ctx.lineTo(-22, 11); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#566d73'; fillRR(ctx, -24, -8, 49, 16, 4, '#566d73');
+      ctx.fillStyle = team.main; fillRR(ctx, -21, -1.7, 34, 3.4, 1.4, team.main);
+      ctx.fillStyle = '#3e5155'; fillRR(ctx, -13, -7.4, 24, 14.8, 4, '#3e5155');
+      fillRR(ctx, -9, -5, 12, 10, 2, '#2d3c40'); fillRR(ctx, 1, -4, 8, 8, 2, team.dark);
+      // bridge windows
+      ctx.fillStyle = '#b6e8f6'; for (let i = 0; i < 4; i++) ctx.fillRect(-7 + i * 2.8, -1.8, 1.6, 3.6);
+      // turrets
+      ctx.fillStyle = '#2b373a'; for (const gx of [-17, 15]) { ctx.beginPath(); ctx.arc(gx, 0, 5, 0, TAU); ctx.fill(); }
+      ctx.fillStyle = '#b3bfbb'; ctx.fillRect(17, -1.8, 15, 3.6); ctx.fillRect(-25, -1.5, 11, 3);
+      // missile pods
+      ctx.fillStyle = '#6b7a7b'; fillRR(ctx, -2, -8.6, 10, 3.6, 1.5, '#6b7a7b'); fillRR(ctx, -2, 5, 10, 3.6, 1.5, '#6b7a7b');
+      ctx.fillStyle = '#ffce88'; for (let i = 0; i < 3; i++) { ctx.fillRect(0 + i * 3, -7.6, 1.6, 2); ctx.fillRect(0 + i * 3, 6, 1.6, 2); }
+      // mast + radar
+      ctx.strokeStyle = '#bcc9c5'; ctx.lineWidth = 1.8; ctx.beginPath(); ctx.moveTo(-2, 0); ctx.lineTo(-2, -13); ctx.stroke();
+      ctx.strokeStyle = '#d5e2de'; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(-9, -12); ctx.lineTo(5, -12); ctx.stroke();
+      ctx.fillStyle = '#ffe6a6'; ctx.beginPath(); ctx.arc(32, 0, 1.7, 0, TAU); ctx.fill();
+      if (u.muzzle > 0) { ctx.fillStyle = 'rgba(255,228,160,0.95)'; ctx.beginPath(); ctx.moveTo(32, 0); ctx.lineTo(45, -6); ctx.lineTo(39, 0); ctx.lineTo(45, 6); ctx.closePath(); ctx.fill(); }
+    } else if (u.type === 'kestrel') {
+      ctx.fillStyle = flash ? '#fff6dc' : '#344c56';
+      // swept wings
+      ctx.beginPath(); ctx.moveTo(4, -3); ctx.lineTo(-5, -19); ctx.lineTo(3, -18); ctx.lineTo(12, -4); ctx.lineTo(12, 4); ctx.lineTo(3, 18); ctx.lineTo(-5, 19); ctx.lineTo(4, 3); ctx.closePath(); ctx.fill();
+      // fuselage
+      ctx.beginPath(); ctx.moveTo(23, 0); ctx.lineTo(12, -4.6); ctx.lineTo(-4, -4.6); ctx.lineTo(-14, -2.6); ctx.lineTo(-16, 0); ctx.lineTo(-14, 2.6); ctx.lineTo(-4, 4.6); ctx.lineTo(12, 4.6); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.2)'; ctx.beginPath(); ctx.moveTo(18, -1.2); ctx.lineTo(4, -3.6); ctx.lineTo(-8, -2); ctx.lineTo(4, -1); ctx.closePath(); ctx.fill();
+      // canopy
+      ctx.fillStyle = '#bdf0ff'; ctx.beginPath(); ctx.moveTo(11, -2); ctx.lineTo(3, -3.6); ctx.lineTo(1, 0); ctx.lineTo(3, 3.6); ctx.lineTo(11, 2); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(20,50,65,0.75)'; ctx.beginPath(); ctx.moveTo(9, -1.6); ctx.lineTo(5, -2.4); ctx.lineTo(3.5, 0); ctx.lineTo(5, 2.4); ctx.lineTo(9, 1.6); ctx.closePath(); ctx.fill();
+      // tails
+      ctx.fillStyle = '#2b3e46'; ctx.beginPath(); ctx.moveTo(-7, -1.5); ctx.lineTo(-17, -8.5); ctx.lineTo(-14, -1); ctx.closePath(); ctx.fill(); ctx.beginPath(); ctx.moveTo(-7, 1.5); ctx.lineTo(-17, 8.5); ctx.lineTo(-14, 1); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = team.main; ctx.fillRect(-13, -4.7, 3, 9.4); ctx.fillRect(4, -16.8, 5, 2.4); ctx.fillRect(4, 14.4, 5, 2.4);
+      // missiles
+      ctx.fillStyle = '#c9d8da'; ctx.fillRect(2, -13, 9, 1.7); ctx.fillRect(2, 11.3, 9, 1.7);
+      // engine glow
+      const glow = 0.55 + 0.35 * Math.sin(G.time * 22 + u.id * 1.3);
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      const eg = ctx.createRadialGradient(-16, 0, 0, -16, 0, 12); eg.addColorStop(0, `rgba(255,218,150,${glow})`); eg.addColorStop(0.45, `rgba(110,200,255,${glow * 0.5})`); eg.addColorStop(1, 'rgba(60,140,255,0)');
+      ctx.fillStyle = eg; ctx.beginPath(); ctx.arc(-16, 0, 12, 0, TAU); ctx.fill(); ctx.restore();
+      if (u.muzzle > 0) { ctx.fillStyle = 'rgba(190,245,255,0.95)'; ctx.beginPath(); ctx.moveTo(22, -2); ctx.lineTo(34, 0); ctx.lineTo(22, 2); ctx.closePath(); ctx.fill(); }
+    } else if (u.type === 'bomber') {
+      ctx.fillStyle = flash ? '#fff6dc' : '#3c484e';
+      // flying wing / broad wings
+      ctx.beginPath(); ctx.moveTo(12, -4); ctx.lineTo(4, -25); ctx.lineTo(19, -23); ctx.lineTo(26, -5); ctx.lineTo(26, 5); ctx.lineTo(19, 23); ctx.lineTo(4, 25); ctx.lineTo(12, 4); ctx.closePath(); ctx.fill();
+      // fuselage
+      ctx.beginPath(); ctx.moveTo(30, 0); ctx.lineTo(18, -6); ctx.lineTo(0, -6.4); ctx.lineTo(-17, -4); ctx.lineTo(-23, 0); ctx.lineTo(-17, 4); ctx.lineTo(0, 6.4); ctx.lineTo(18, 6); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.16)'; ctx.beginPath(); ctx.moveTo(24, -2.2); ctx.lineTo(4, -5.4); ctx.lineTo(-12, -3); ctx.lineTo(4, -1.4); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#b6e8f6'; fillRR(ctx, 8, -3.4, 8, 6.8, 2, '#b6e8f6'); ctx.fillStyle = 'rgba(20,50,65,0.7)'; fillRR(ctx, 8, -3.4, 4, 6.8, 1.5, 'rgba(20,50,65,0.7)');
+      // engine nacelles
+      ctx.fillStyle = '#2b363b'; fillRR(ctx, -2, -19, 14, 6, 2.5, '#2b363b'); fillRR(ctx, -2, 13, 14, 6, 2.5, '#2b363b');
+      ctx.fillStyle = team.main; ctx.fillRect(-7, -5.4, 5, 10.8); ctx.fillRect(7, -24.4, 5, 3.4); ctx.fillRect(7, 21, 5, 3.4);
+      ctx.fillStyle = '#232d31'; fillRR(ctx, -4, -4, 12, 8, 2, '#232d31'); // bomb bay
+      ctx.fillStyle = '#d9b36c'; for (let i = 0; i < 3; i++) ctx.fillRect(0 + i * 3, -2, 1.8, 2);
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      const eg = ctx.createRadialGradient(-6, -16, 0, -6, -16, 10); eg.addColorStop(0, 'rgba(120,215,255,0.7)'); eg.addColorStop(1, 'rgba(40,120,220,0)'); ctx.fillStyle = eg; ctx.beginPath(); ctx.arc(-6, -16, 10, 0, TAU); ctx.fill(); ctx.beginPath(); ctx.arc(-6, 16, 10, 0, TAU); ctx.fill(); ctx.restore();
+      if (u.muzzle > 0) { ctx.fillStyle = 'rgba(255,220,150,0.9)'; ctx.beginPath(); ctx.arc(-2, 0, 5, 0, TAU); ctx.fill(); }
     } else if (u.type === 'harvester') {
       ctx.fillStyle = '#1c2426'; fillRR(ctx, -20, -15, 40, 7, 3, '#1c2426'); fillRR(ctx, -20, 8, 40, 7, 3, '#1c2426');
       fillRR(ctx, -20, -10, 40, 20, 4, flash ? '#fff6dc' : '#6f6a57');
@@ -2297,6 +2740,52 @@
           ctx.globalAlpha = alpha * al; ctx.strokeStyle = col; ctx.lineWidth = lw;
           ctx.beginPath(); pts.forEach((pt, i) => i ? ctx.lineTo(pt[0], pt[1]) : ctx.moveTo(pt[0], pt[1])); ctx.stroke();
         }
+      } else if (e.type === 'shockwave') {
+        ctx.globalCompositeOperation = 'lighter';
+        const rad = lerp(e.r, e.r1, Math.sqrt(prog));
+        ctx.globalAlpha = alpha * 0.65; ctx.strokeStyle = e.color; ctx.lineWidth = Math.max(1, 4.5 - prog * 3.6);
+        ctx.beginPath(); ctx.arc(e.x, e.y, rad, 0, TAU); ctx.stroke();
+        ctx.globalAlpha = alpha * 0.2; ctx.lineWidth = Math.max(1, 10 - prog * 8); ctx.beginPath(); ctx.arc(e.x, e.y, rad * 0.82, 0, TAU); ctx.stroke();
+      } else if (e.type === 'flash') {
+        ctx.globalCompositeOperation = 'lighter';
+        const rad = e.r * (0.55 + prog * 0.75);
+        const gr = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, Math.max(2, rad));
+        gr.addColorStop(0, 'rgba(255,252,235,' + (alpha * 0.95) + ')'); gr.addColorStop(0.35, 'rgba(255,226,160,' + (alpha * 0.55) + ')'); gr.addColorStop(1, 'rgba(255,180,100,0)');
+        ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(e.x, e.y, Math.max(2, rad), 0, TAU); ctx.fill();
+        ctx.globalAlpha = alpha * 0.8; ctx.strokeStyle = '#fff5db'; ctx.lineWidth = 1.8;
+        const rays = 4; const rr = rad * 1.35;
+        for (let i = 0; i < rays; i++) { const a = e.seed * 6 + i * Math.PI / 4; ctx.beginPath(); ctx.moveTo(e.x + Math.cos(a) * rad * 0.25, e.y + Math.sin(a) * rad * 0.25); ctx.lineTo(e.x + Math.cos(a) * rr, e.y + Math.sin(a) * rr); ctx.stroke(); }
+      } else if (e.type === 'wake') {
+        ctx.globalAlpha = alpha * 0.42; ctx.strokeStyle = e.color; ctx.lineWidth = 2;
+        ctx.save(); ctx.translate(e.x, e.y); ctx.rotate(e.angle || 0);
+        const rad = e.r * (0.45 + prog * 1.15);
+        ctx.beginPath(); ctx.ellipse(0, 0, rad, rad * 0.55, 0, Math.PI * 0.1, Math.PI * 0.9); ctx.stroke();
+        ctx.globalAlpha = alpha * 0.24; ctx.beginPath(); ctx.ellipse(0, 0, rad * 1.35, rad * 0.78, 0, Math.PI * 0.15, Math.PI * 0.85); ctx.stroke();
+        ctx.restore();
+      } else if (e.type === 'dust') {
+        const rad = e.r * (0.5 + prog * 1.2);
+        ctx.globalAlpha = alpha * 0.22; ctx.fillStyle = e.color;
+        ctx.beginPath(); ctx.arc(e.x, e.y, Math.max(1, rad), 0, TAU); ctx.fill();
+      } else if (e.type === 'splash') {
+        const rad = e.r * (0.35 + prog * 0.85);
+        ctx.strokeStyle = e.color; ctx.globalAlpha = alpha * 0.65; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.ellipse(e.x, e.y, rad, rad * 0.72, 0, 0, TAU); ctx.stroke();
+        ctx.globalAlpha = alpha * 0.28; ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.ellipse(e.x, e.y, rad * 1.35, rad * 0.95, 0, 0, TAU); ctx.stroke();
+        ctx.fillStyle = '#eafcff';
+        for (let i = 0; i < 10; i++) {
+          const a = e.seed * 6.28 + i * 2.399; const rr = rad * (0.25 + ((i * 37 + e.seed * 91) % 10) / 10 * 0.85);
+          const lift = Math.sin(Math.min(1, prog * 1.25) * Math.PI) * e.r * (0.35 + (i % 3) * 0.12);
+          ctx.globalAlpha = alpha * 0.75; ctx.beginPath(); ctx.arc(e.x + Math.cos(a) * rr, e.y + Math.sin(a) * rr * 0.75 - lift, Math.max(0.8, 2.6 * (1 - prog * 0.55)), 0, TAU); ctx.fill();
+        }
+      } else if (e.type === 'flak') {
+        ctx.globalCompositeOperation = 'lighter';
+        const rad = e.r * (0.5 + prog * 0.9);
+        const gr = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, Math.max(2, rad));
+        gr.addColorStop(0, 'rgba(255,248,220,' + (alpha * 0.9) + ')'); gr.addColorStop(0.45, 'rgba(255,185,105,' + (alpha * 0.55) + ')'); gr.addColorStop(1, 'rgba(255,120,60,0)');
+        ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(e.x, e.y, Math.max(2, rad), 0, TAU); ctx.fill();
+        ctx.fillStyle = '#ffe8b8';
+        for (let i = 0; i < 7; i++) { const a = e.seed * 7 + i * 1.9; const rr = rad * (0.25 + ((i * 13 + e.seed * 53) % 10) / 10 * 0.75); ctx.globalAlpha = alpha * 0.85; ctx.beginPath(); ctx.arc(e.x + Math.cos(a) * rr, e.y + Math.sin(a) * rr * 0.8, Math.max(0.6, 1.9 - prog), 0, TAU); ctx.fill(); }
       } else if (e.type === 'superbeam') {
         ctx.globalCompositeOperation = 'lighter';
         const bw = lerp(26, 105, Math.sin(Math.min(1, prog * 1.6) * Math.PI) * 0.8 + 0.2);
@@ -2332,10 +2821,14 @@
   }
   function drawRallyMarkers() {
     if (!G.selection.buildingId) return;
-    const b = G.buildings.find((x) => x.id === G.selection.buildingId && x.owner === PLAYER && (x.type === 'barracks' || x.type === 'factory'));
+    const b = G.buildings.find((x) => x.id === G.selection.buildingId && x.owner === PLAYER && (x.type === 'barracks' || x.type === 'factory' || x.type === 'drydock' || x.type === 'airbase'));
     if (!b) return;
-    const rx = b.rallyX != null ? b.rallyX : playerRally().x;
-    const ry = b.rallyY != null ? b.rallyY : playerRally().y;
+    let defRally = null;
+    if (b.rallyX != null) defRally = { x: b.rallyX, y: b.rallyY };
+    else if (b.type === 'drydock') { const d = ownerNavalAnchor(PLAYER); defRally = d.dry ? { x: d.x + 40, y: d.y + 46 } : d; }
+    else if (b.type === 'airbase') { defRally = { x: b.x, y: b.y - 72 }; }
+    else defRally = playerRally();
+    const rx = defRally.x, ry = defRally.y;
     const pulse = 0.6 + 0.4 * Math.sin(G.time * 5);
     ctx.save();
     ctx.strokeStyle = `rgba(255,226,161,${0.35 + pulse * 0.35})`; ctx.lineWidth = 1.6; ctx.setLineDash([5, 5]);
@@ -2393,6 +2886,122 @@
     ctx.beginPath(); ctx.moveTo(-19, 0); ctx.lineTo(-7, 0); ctx.moveTo(7, 0); ctx.lineTo(19, 0); ctx.moveTo(0, -19); ctx.lineTo(0, -7); ctx.moveTo(0, 7); ctx.lineTo(0, 19); ctx.stroke();
     ctx.restore();
   }
+  function drawWaterOverlay(camX, camY) {
+    if (!MAP || !MAP.waterRects) return;
+    const time = G.time;
+    const lm = MAP.landmark;
+    const lmx = lm ? lm.x * TILE : 0, lmy = lm ? lm.y * TILE : 0, lmw = lm ? lm.w * TILE : 0, lmh = lm ? lm.h * TILE : 0;
+    ctx.save();
+    for (const r of MAP.waterRects) {
+      const px = r.x * TILE, py = r.y * TILE, pw = r.w * TILE, ph = r.h * TILE;
+      if (px > camX + VIEW_W + 20 || py > camY + VIEW_H + 20 || px + pw < camX - 20 || py + ph < camY - 20) continue;
+      ctx.save();
+      ctx.beginPath(); ctx.rect(px, py, pw, ph);
+      if (lm && px < lmx + lmw && px + pw > lmx && py < lmy + lmh && py + ph > lmy) ctx.rect(lmx, lmy, lmw, lmh);
+      ctx.clip('evenodd');
+      ctx.globalCompositeOperation = 'lighter';
+      // broad slow moving light bands
+      for (let i = 0; i < 7; i++) {
+        const yy = py + (((i * 0.19 + 0.03) * ph + time * (5 + (i % 3) * 2)) % ph);
+        const gr = ctx.createLinearGradient(0, yy - 22, 0, yy + 22);
+        gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, `rgba(214,246,255,${0.03 + (i % 3) * 0.008})`); gr.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = gr; ctx.fillRect(px, yy - 22, pw, 44);
+      }
+      // drifting ripples
+      const count = Math.min(42, Math.max(6, Math.floor((pw * ph) / 14000)));
+      ctx.strokeStyle = 'rgba(232,250,255,1)'; ctx.lineWidth = 1.15; ctx.lineCap = 'round';
+      for (let i = 0; i < count; i++) {
+        const seed = i * 17.31 + 3.7;
+        const bx = px + (((seed * 53.7 + time * (3 + (i % 4) * 1.7)) % pw) + pw) % pw;
+        const by = py + ((seed * 31.9 + i * 47) % ph);
+        const half = 5 + (i % 4) * 2;
+        ctx.globalAlpha = 0.10 + 0.10 * (0.5 + 0.5 * Math.sin(time * 1.5 + i * 1.7));
+        ctx.beginPath(); ctx.moveTo(bx - half, by); ctx.quadraticCurveTo(bx, by - 3, bx + half, by); ctx.stroke();
+      }
+      ctx.restore();
+    }
+    // shoreline: dark bank first, then animated surf
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(16,27,29,0.36)'; ctx.lineWidth = 7; ctx.globalAlpha = 1;
+    for (const seg of MAP.shore || []) {
+      const [ax, ay, bx, by] = seg;
+      const mx = (ax + bx) / 2, my = (ay + by) / 2;
+      if (lm && mx > lmx && mx < lmx + lmw && my > lmy && my < lmy + lmh) continue;
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(236,246,236,0.25)'; ctx.lineWidth = 3; ctx.globalAlpha = 1;
+    for (const seg of MAP.shore || []) {
+      const [ax, ay, bx, by] = seg;
+      const mx = (ax + bx) / 2, my = (ay + by) / 2;
+      if (lm && mx > lmx && mx < lmx + lmw && my > lmy && my < lmy + lmh) continue;
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+    }
+    ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
+    for (const seg of MAP.shore || []) {
+      const [ax, ay, bx, by] = seg;
+      const mx = (ax + bx) / 2, my = (ay + by) / 2;
+      if (lm && mx > lmx && mx < lmx + lmw && my > lmy && my < lmy + lmh) continue;
+      const horiz = ay === by;
+      const sway = Math.sin(time * 1.9 + (ax + ay) * 0.017) * 2.6;
+      ctx.strokeStyle = 'rgba(220,248,255,1)';
+      ctx.globalAlpha = 0.20 + 0.10 * Math.sin(time * 2.2 + ax * 0.05 + ay * 0.04);
+      ctx.lineWidth = 2.2; ctx.beginPath();
+      if (horiz) { ctx.moveTo(ax, ay + sway); ctx.quadraticCurveTo(mx, ay + sway * 2.4, bx, by + sway); }
+      else { ctx.moveTo(ax + sway, ay); ctx.quadraticCurveTo(ax + sway * 2.4, my, bx + sway, by); }
+      ctx.stroke();
+      ctx.globalAlpha *= 0.45; ctx.lineWidth = 6; ctx.stroke();
+    }
+    ctx.restore();
+  }
+  function drawCloudShadows() {
+    if (!MAP) return;
+    const t = G.time;
+    ctx.save();
+    for (let i = 0; i < 3; i++) {
+      const cx = (((0.12 + i * 0.36 + t * (0.006 + i * 0.0014)) % 1.3) - 0.15) * WORLD_W;
+      const cy = (0.06 + i * 0.34 + Math.sin(t * 0.04 + i * 1.7) * 0.04) * WORLD_H;
+      const rad = 330 + i * 70;
+      const gr = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
+      gr.addColorStop(0, 'rgba(8,13,20,0.15)'); gr.addColorStop(0.55, 'rgba(8,13,20,0.09)'); gr.addColorStop(1, 'rgba(8,13,20,0)');
+      ctx.save(); ctx.translate(cx, cy); ctx.scale(1, 0.62); ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(0, 0, rad, 0, TAU); ctx.fill(); ctx.restore();
+    }
+    ctx.restore();
+  }
+  function applyBloom() {
+    try {
+      if (!bloomCanvas) {
+        bloomCanvas = document.createElement('canvas'); bloomCanvas.width = 320; bloomCanvas.height = 180;
+        bloomCtx = bloomCanvas.getContext('2d');
+      }
+      bloomCtx.clearRect(0, 0, 320, 180);
+      bloomCtx.save();
+      if ('filter' in bloomCtx) bloomCtx.filter = 'blur(4px) brightness(0.92) contrast(1.32) saturate(1.12)';
+      bloomCtx.drawImage(canvas, 0, 0, 320, 180);
+      bloomCtx.restore();
+      ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = (G.scene && G.scene.id === 'moscow') ? 0.12 : 0.19; ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(bloomCanvas, 0, 0, VIEW_W, VIEW_H);
+      ctx.restore();
+    } catch (_e) { /* bloom is cosmetic */ }
+  }
+  function drawSceneGrade(scene) {
+    const cfg = {
+      bay: { x: 0.12, y: 0.06, c: 'rgba(255,176,104,0.20)', b: 'rgba(20,16,28,0.10)' },
+      mall: { x: 0.76, y: 0.14, c: 'rgba(150,186,214,0.14)', b: 'rgba(18,26,34,0.12)' },
+      tinsel: { x: 0.84, y: 0.16, c: 'rgba(255,152,86,0.20)', b: 'rgba(38,20,30,0.10)' },
+      paris: { x: 0.18, y: 0.22, c: 'rgba(196,164,238,0.16)', b: 'rgba(20,18,38,0.11)' },
+      moscow: { x: 0.84, y: 0.12, c: 'rgba(158,194,255,0.18)', b: 'rgba(14,22,38,0.12)' },
+    }[scene.id] || { x: 0.5, y: 0.2, c: 'rgba(255,255,255,0.08)', b: 'rgba(0,0,0,0.1)' };
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const gr = ctx.createRadialGradient(cfg.x * VIEW_W, cfg.y * VIEW_H, 12, cfg.x * VIEW_W, cfg.y * VIEW_H, VIEW_W * 0.9);
+    gr.addColorStop(0, cfg.c); gr.addColorStop(0.55, cfg.c.replace(/[^,]+\)$/, '0.03)')); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gr; ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    ctx.globalCompositeOperation = 'source-over';
+    const bg = ctx.createLinearGradient(0, 0, 0, VIEW_H);
+    bg.addColorStop(0, 'rgba(0,0,0,0)'); bg.addColorStop(1, cfg.b);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    ctx.restore();
+  }
   function drawWorld() {
     if (!MAP || !G.scene) {
       ctx.fillStyle = '#0a1114'; ctx.fillRect(0, 0, VIEW_W, VIEW_H);
@@ -2406,6 +3015,8 @@
     ctx.fillStyle = '#0d1416'; ctx.fillRect(0, 0, VIEW_W, VIEW_H);
     ctx.translate(-camX + shx, -camY + shy);
     ctx.drawImage(MAP.terrain, 0, 0);
+    drawWaterOverlay(camX, camY);
+    drawCloudShadows();
     drawDecals();
     drawOre();
     const visibleBuildings = G.buildings.filter((b) => !b.dead && b.left + b.w > camX - 40 && b.left < camX + VIEW_W + 40 && b.top + b.h > camY - 40 && b.top < camY + VIEW_H + 40);
@@ -2414,8 +3025,10 @@
     drawRallyMarkers();
     drawObjectiveMarkers();
     const visibleUnits = G.units.filter((u) => !u.dead && u.x > camX - 50 && u.x < camX + VIEW_W + 50 && u.y > camY - 50 && u.y < camY + VIEW_H + 50);
-    visibleUnits.sort((a, b) => a.y - b.y);
-    for (const u of visibleUnits) drawUnit(u);
+    const groundUnits = visibleUnits.filter((u) => !u.def.flying).sort((a, b) => a.y - b.y);
+    const airUnits = visibleUnits.filter((u) => u.def.flying).sort((a, b) => a.y - b.y);
+    for (const u of groundUnits) drawUnit(u);
+    for (const u of airUnits) drawUnit(u);
     drawProjectiles();
     drawEffects();
     drawGhost();
@@ -2423,9 +3036,11 @@
     drawAttackCursor();
     drawSuperCursor();
     ctx.restore();
+    if (G.state !== 'title') applyBloom();
     // atmosphere
     const th = G.scene.theme;
     if (th.haze) { ctx.save(); ctx.fillStyle = th.haze; ctx.fillRect(0, 0, VIEW_W, VIEW_H); ctx.restore(); }
+    drawSceneGrade(G.scene);
     ctx.save();
     const vg = ctx.createRadialGradient(VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.35, VIEW_W / 2, VIEW_H / 2, VIEW_W * 0.72);
     vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.38)'); ctx.fillStyle = vg; ctx.fillRect(0, 0, VIEW_W, VIEW_H);
@@ -2457,7 +3072,12 @@
     // units
     for (const u of G.units) {
       if (u.dead) continue;
-      mctx.fillStyle = u.owner === PLAYER ? '#d3f2ff' : '#ffb4aa';
+      mctx.fillStyle = u.owner === PLAYER ? (u.def.flying ? '#9fe6ff' : '#d3f2ff') : (u.def.flying ? '#ffc0b4' : '#ffb4aa');
+      if (u.def.flying) {
+        mctx.save(); mctx.translate(u.x * sx, u.y * sy); mctx.rotate(Math.PI / 4); mctx.fillRect(-1.7, -1.7, 3.4, 3.4); mctx.restore();
+        continue;
+      }
+      if (u.def.naval) { mctx.fillRect(u.x * sx - 2.2, u.y * sy - 1.2, 4.4, 2.6); continue; }
       const r = u.owner === PLAYER ? 1.7 : 1.8;
       mctx.beginPath(); mctx.arc(u.x * sx, u.y * sy, r, 0, TAU); mctx.fill();
     }
@@ -2649,9 +3269,14 @@
       const idxN = counts[type] || 0; counts[type] = idxN + 1;
       const pos = layoutFor(owner, type, idxN);
       if (!pos) continue;
-      // Skip if overlapping (defensive)
+      // Skip if overlapping (defensive). Water structures need open water, everything else open land.
+      const waterOnly = !!BUILDINGS[type].waterOnly;
       let blocked = false;
-      for (let y = pos.ty; y < pos.ty + pos.h; y++) for (let x = pos.tx; x < pos.tx + pos.w; x++) if (!inMap(x, y) || !isWalkable(x, y)) blocked = true;
+      for (let y = pos.ty; y < pos.ty + pos.h; y++) for (let x = pos.tx; x < pos.tx + pos.w; x++) {
+        if (!inMap(x, y)) { blocked = true; continue; }
+        if (waterOnly) { if (!isWaterTile(x, y) || G.buildBlock[idx(x, y)] !== 0) blocked = true; }
+        else if (!isWalkable(x, y)) blocked = true;
+      }
       if (blocked) continue;
       spawnBuilding(type, owner, pos.tx, pos.ty, { completed: true });
     }
@@ -2878,16 +3503,28 @@
     A.sfx(n ? 'select' : 'deny');
     updateHud();
   }
-  function formationTargets(cx, cy, units) {
+  function formationTargets(cx, cy, units, mode = 'land') {
     const n = units.length;
-    const spacing = 34;
+    const spacing = mode === 'air' ? 40 : 36;
     const cols = Math.max(1, Math.ceil(Math.sqrt(n)));
     const rows = Math.max(1, Math.ceil(n / cols));
     const out = [];
+    let baseX = cx, baseY = cy;
+    if (mode === 'water') {
+      const wt = nearestWater(Math.floor(cx / TILE), Math.floor(cy / TILE), 12) || nearestWater(Math.floor(cx / TILE), Math.floor(cy / TILE), 40);
+      if (!wt) return out;
+      baseX = wt.tx * TILE + TILE / 2; baseY = wt.ty * TILE + TILE / 2;
+    }
     let idxN = 0;
     for (let r = 0; r < rows; r++) for (let c = 0; c < cols && idxN < n; c++, idxN++) {
-      const tx = cx + (c - (cols - 1) / 2) * spacing;
-      const ty = cy + (r - (rows - 1) / 2) * spacing;
+      const tx = baseX + (c - (cols - 1) / 2) * spacing;
+      const ty = baseY + (r - (rows - 1) / 2) * spacing;
+      if (mode === 'air') { out.push({ x: clamp(tx, 10, WORLD_W - 10), y: clamp(ty, 10, WORLD_H - 10) }); continue; }
+      if (mode === 'water') {
+        const wt = nearestWater(Math.floor(tx / TILE), Math.floor(ty / TILE), 8) || nearestWater(Math.floor(cx / TILE), Math.floor(cy / TILE), 40);
+        if (wt) out.push({ x: wt.tx * TILE + TILE / 2, y: wt.ty * TILE + TILE / 2 });
+        continue;
+      }
       const wt = nearestWalkable(Math.floor(tx / TILE), Math.floor(ty / TILE), 6);
       if (wt) out.push({ x: wt.tx * TILE + TILE / 2, y: wt.ty * TILE + TILE / 2 });
       else out.push({ x: clamp(cx, 8, WORLD_W - 8), y: clamp(cy, 8, WORLD_H - 8) });
@@ -2903,18 +3540,42 @@
       return;
     }
     x = clamp(x, 8, WORLD_W - 8); y = clamp(y, 8, WORLD_H - 8);
-    const spots = formationTargets(x, y, units);
-    const ordered = units.slice().sort((a, b) => dist(a.x, a.y, x, y) - dist(b.x, b.y, x, y));
-    ordered.forEach((u, i) => setOrder(u, { type: attackMove ? 'attackMove' : 'move', x: spots[i].x, y: spots[i].y }));
+    const groups = { land: [], air: [], naval: [] };
+    for (const u of units) groups[unitDomain(u.def)].push(u);
+    let assigned = 0;
+    for (const mode of ['land', 'air', 'naval']) {
+      const group = groups[mode];
+      if (!group.length) continue;
+      const spots = formationTargets(x, y, group, mode);
+      if (!spots.length) continue;
+      const ordered = group.slice().sort((a, b) => dist(a.x, a.y, x, y) - dist(b.x, b.y, x, y));
+      ordered.forEach((u, i) => {
+        const spot = spots[Math.min(i, spots.length - 1)];
+        setOrder(u, { type: attackMove ? 'attackMove' : 'move', x: spot.x, y: spot.y });
+        assigned++;
+      });
+    }
+    if (!assigned) { showToast('No navigable destination for those units', 'warn', 1700); A.sfx('deny'); return; }
+    addEffect('ring', x, y, { r: 8, r1: 32, life: 0.42, maxLife: 0.42, color: attackMove ? '#ffd08a' : '#9fe4ff' });
+    addEffect('flash', x, y, { r: 12, life: 0.14, maxLife: 0.14, color: attackMove ? '#ffe0a8' : '#c8f1ff' });
     G.attackMoveMode = false;
     updateCmdButtons();
     A.sfx('move');
   }
   function issueAttack(target) {
     if (G.state !== 'playing' || G.paused) return;
-    const units = selectedCombatUnits();
-    if (!units.length) { showToast('Select combat units first', 'warn', 1500); A.sfx('deny'); return; }
+    const all = selectedCombatUnits();
+    if (!all.length) { showToast('Select combat units first', 'warn', 1500); A.sfx('deny'); return; }
+    const units = all.filter((u) => canAttackTarget(u.def, target));
+    if (!units.length) {
+      const air = target.kind === 'unit' && target.def.flying;
+      showToast(air ? 'No anti-air units selected — use Rocket Troopers, Lancers, Rocket Batteries, Kestrels, Destroyers or an Arc Pylon.' : 'Those units cannot attack that target', 'warn', 2400);
+      A.sfx('deny');
+      return;
+    }
     for (const u of units) setOrder(u, { type: 'attack', target });
+    const tc = entityCenter(target);
+    addEffect('ring', tc.x, tc.y, { r: 10, r1: 34, life: 0.42, maxLife: 0.42, color: '#ff9d8d' });
     G.attackMoveMode = false;
     updateCmdButtons();
     A.sfx('move');
@@ -2965,12 +3626,11 @@
     updateCmdButtons();
   }
   function tabDefs(tab) {
-    if (tab === 'base' || tab === 'defense') {
-      const g = BUILD_GROUPS.find((x) => x.id === tab);
-      return g ? g.items.map((type) => ({ kind: 'structure', type, def: BUILDINGS[type] })) : [];
-    }
-    const g = UNIT_GROUPS.find((x) => x.id === tab);
-    return g ? g.items.map((type) => ({ kind: 'unit', type, def: UNITS[type] })) : [];
+    const g = BUILD_GROUPS.find((x) => x.id === tab);
+    if (!g) return [];
+    return g.items.map((type) => BUILDINGS[type]
+      ? { kind: 'structure', type, def: BUILDINGS[type] }
+      : { kind: 'unit', type, def: UNITS[type] }).filter((it) => !!it.def);
   }
   function rebuildItemGrid() {
     const grid = $id('itemGrid');
@@ -2985,6 +3645,7 @@
         else role = 'COMMAND';
         if (def.defense) role = 'DEFENCE';
         if (def.superweapon) role = 'SUPERWEAPON';
+        if (def.roleLabel) role = def.roleLabel.toUpperCase();
       } else role = def.role.toUpperCase();
       return `<button type="button" class="item-btn" data-kind="${it.kind}" data-type="${it.type}" title="${def.desc.replace(/"/g, '&quot;')}" aria-label="${def.name} — $${def.cost} — ${def.desc.replace(/"/g, '&quot;')}">
         <span class="item-top"><span class="item-icon">${def.icon}</span><span class="item-name">${def.name}</span></span>
@@ -3000,7 +3661,7 @@
     updateItemStates();
   }
   function setTab(tab) {
-    if (!BUILD_GROUPS.some((g) => g.id === tab) && !UNIT_GROUPS.some((g) => g.id === tab)) return;
+    if (!BUILD_GROUPS.some((g) => g.id === tab)) return;
     G.tab = tab;
     updateTabs();
     rebuildItemGrid();
@@ -3037,12 +3698,13 @@
       }
     }
     const parts = [];
-    for (const cat of ['infantry', 'vehicles']) {
+    const catLabels = { infantry: 'INF', vehicles: 'VEH', naval: 'SEA', air: 'AIR' };
+    for (const cat of PRODUCTION_CATEGORIES) {
       const q = G.prod[cat];
       if (!q.queue.length) continue;
       const it = q.queue[0];
       const prod = producerFor(cat);
-      parts.push(`${cat === 'infantry' ? 'INF' : 'VEH'} · ${UNITS[it.type].name} ${Math.floor(q.progress * 100)}%${q.queue.length > 1 ? ' +' + (q.queue.length - 1) : ''}${prod ? '' : ' (paused)'}`);
+      parts.push(`${catLabels[cat] || cat.toUpperCase()} · ${UNITS[it.type].name} ${Math.floor(q.progress * 100)}%${q.queue.length > 1 ? ' +' + (q.queue.length - 1) : ''}${prod ? '' : ' (paused)'}`);
     }
     let status = parts.join('  ·  ');
     if (low) status = status ? 'LOW POWER · ' + status : 'LOW POWER — production 55%';
@@ -3100,7 +3762,7 @@
             const parts = [`${Math.ceil(b.hp)}/${b.maxHp} HP`];
             if (b.repairing) parts.push('REPAIRING');
             if (b.def.superweapon) parts.push(b.chargeReady ? 'READY — fire with G' : `charging ${Math.floor(b.charge * 100)}%`);
-            if (b.type === 'barracks' || b.type === 'factory') parts.push(COARSE ? 'tap ground to set rally' : 'right-click ground to set rally');
+            if (isRallyBuilding(b.type)) parts.push(b.type === 'drydock' ? (COARSE ? 'tap water to set rally' : 'right-click water to set rally') : (COARSE ? 'tap ground to set rally' : 'right-click ground to set rally'));
             if (b.type === 'hq') parts.push('keep it standing');
             selDetail.textContent = parts.join(' · ');
           } else selDetail.textContent = `${Math.ceil(b.hp)}/${b.maxHp} HP · hostile`;
@@ -3184,7 +3846,7 @@
   }
   function trySetRallyAt(x, y) {
     const b = selectedOwnBuilding();
-    if (b && (b.type === 'barracks' || b.type === 'factory')) { setRallyPoint(b, x, y); return true; }
+    if (b && isRallyBuilding(b.type)) { setRallyPoint(b, x, y); return true; }
     return false;
   }
   function setControlGroup(n, ids) {
@@ -3434,7 +4096,7 @@
     else if (code === 'KeyX') { e.preventDefault(); sellSelectedBuilding(); }
     else if (code === 'Tab') {
       e.preventDefault();
-      const tabs = ['base', 'defense', 'infantry', 'vehicles'];
+      const tabs = BUILD_GROUPS.map((g) => g.id);
       setTab(tabs[(tabs.indexOf(G.tab) + 1) % tabs.length]);
     } else if (/^Digit[1-9]$/.test(code)) {
       e.preventDefault();
@@ -3626,7 +4288,7 @@
       buildings: G.buildings.map((b) => ({ id: b.id, owner: b.owner, type: b.type, tx: b.tx, ty: b.ty, x: Math.round(b.x), y: Math.round(b.y), hp: Math.round(b.hp), maxHp: b.maxHp, completed: b.completed, buildLeft: b.buildLeft ? +b.buildLeft.toFixed(1) : 0, selected: !!b.selected, repairing: !!b.repairing, rally: b.rallyX != null ? [Math.round(b.rallyX), Math.round(b.rallyY)] : null, charge: b.def.superweapon ? +(b.charge || 0).toFixed(2) : null, chargeReady: !!b.chargeReady })),
       selection: { unitIds: Array.from(G.selection.unitIds), buildingId: G.selection.buildingId },
       placing: G.placing, attackMoveMode: G.attackMoveMode, tab: G.tab, selectionText: [$id('selTitle') && $id('selTitle').textContent, $id('selDetail') && $id('selDetail').textContent],
-      queues: { infantry: { queue: G.prod.infantry.queue.map((i) => i.type), progress: +G.prod.infantry.progress.toFixed(2) }, vehicles: { queue: G.prod.vehicles.queue.map((i) => i.type), progress: +G.prod.vehicles.progress.toFixed(2) } },
+      queues: Object.fromEntries(PRODUCTION_CATEGORIES.map((cat) => [cat, { queue: G.prod[cat].queue.map((i) => i.type), progress: +G.prod[cat].progress.toFixed(2) }])),
       waves: G.waves.map((w) => ({ at: w.at, done: w.done })), waveIndex: G.waves.filter((w) => w.done).length,
       oreLeft: G.ore.reduce((s, o) => s + o.amount, 0), stats: { ...G.stats }, result: G.result ? { kind: G.result.kind, sceneIndex: G.result.sceneIndex } : null,
       superTargeting: G.superTargeting, groups: Object.fromEntries(Object.entries(G.groups || {}).map(([k, v]) => [k, v.length])), storm: (() => { const b = enemySuperweapon(); return b ? { charge: +(b.charge || 0).toFixed(2), ready: !!b.chargeReady, strikeTimer: +(b.strikeTimer || 0).toFixed(2) } : null; })(), lance: (() => { const b = playerSuperweapon(); return b ? { id: b.id, ready: true } : (G.buildings.find((x) => x.owner === PLAYER && x.type === 'lance') ? { id: G.buildings.find((x) => x.owner === PLAYER && x.type === 'lance').id, ready: false, charge: +(G.buildings.find((x) => x.owner === PLAYER && x.type === 'lance').charge || 0).toFixed(2) } : null); })(), camera: { x: Math.round(G.camera.x), y: Math.round(G.camera.y) }, missionDialogOpen: missionDialog.open, guideDialogOpen: guideDialog.open,
@@ -3687,6 +4349,7 @@
       selectIds: (ids) => { G.selection.buildingId = null; G.selection.unitIds = new Set(ids); syncSelection(); updateHud(); return qaSnapshot(); },
       setCharge: (id, v) => { const b = G.buildings.find((x) => x.id === id && !x.dead); if (b && b.def.superweapon) { b.charge = clamp(v, 0, 1); b.chargeReady = v >= 1; if (b.chargeReady) b.strikeTimer = 0; updateHud(); } return qaSnapshot(); },
       fireLance: (x, y) => { const b = playerSuperweapon(); if (!b) return false; return firePlayerSuperweapon(b, x, y); },
+      pathInfo: (x0, y0, x1, y1, mode) => { const p = findPath(x0, y0, x1, y1, mode || 'land'); return { len: p.length, first: p[0] || null, last: p[p.length - 1] || null }; },
       startSelected: () => startMission(currentSceneSelection),
       centerBase,
       get currentSceneSelection() { return currentSceneSelection; },

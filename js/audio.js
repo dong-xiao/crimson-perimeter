@@ -125,6 +125,24 @@
         [880, 740, 620, 494].forEach((f, i) => tone(f, f * 0.92, 0.12, 'square', 0.055 * vol, i * 0.06)); break;
       case 'reinforce':
         [392, 523, 659].forEach((f, i) => tone(f, f, 0.16, 'triangle', 0.08 * vol, i * 0.12)); break;
+      case 'naval':
+        if (!throttle('naval', 95)) break;
+        noise(0.22, 0.14 * vol, 'lowpass', 520, 0.9); tone(150, 52, 0.25, 'sawtooth', 0.08 * vol); noise(0.35, 0.05 * vol, 'bandpass', 900, 0.7, 0.05); break;
+      case 'airgun':
+        if (!throttle('airgun', 50)) break;
+        noise(0.06, 0.06 * vol, 'bandpass', 3000, 0.7); tone(520, 230, 0.045, 'square', 0.03 * vol); break;
+      case 'bomb':
+        if (!throttle('bomb', 100)) break;
+        noise(0.16, 0.08 * vol, 'bandpass', 700, 1.1); tone(320, 120, 0.12, 'sawtooth', 0.035 * vol); break;
+      case 'splash':
+        if (!throttle('splash', 90)) break;
+        noise(0.55, 0.17 * vol, 'lowpass', 900, 0.6); noise(0.35, 0.1 * vol, 'bandpass', 2400, 0.9, 0.05); tone(190, 70, 0.3, 'sine', 0.06 * vol); break;
+      case 'flak':
+        if (!throttle('flak', 60)) break;
+        noise(0.14, 0.12 * vol, 'bandpass', 1200, 0.8); tone(170, 65, 0.12, 'square', 0.05 * vol); break;
+      case 'thud':
+        if (!throttle('thud', 50)) break;
+        noise(0.08, 0.08 * vol, 'lowpass', 380, 0.8); tone(95, 50, 0.1, 'sine', 0.05 * vol); break;
       default: break;
     }
   };
